@@ -1,0 +1,27 @@
+# Build output
+bin/
+obj/
+[Oo]ut/
+*.user
+
+# Ingestion output (default folder)
+/out/
+**/out/
+
+# Local models (large GGUF/ONNX files should not be committed)
+/models/
+*.gguf
+*.onnx
+
+# Env / secrets
+.env
+appsettings.local.json
+
+# Web (React/Vite)
+web/node_modules/
+web/dist/
+# Generated SPA (built from web/ via vite)
+src/Bind.Ingestion.Desktop/wwwroot/
+
+# OS
+.DS_Store

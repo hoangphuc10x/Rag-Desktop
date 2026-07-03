@@ -1,0 +1,14 @@
+# BIND Marker PDF service — Python 3.10
+# Pin marker-pdf so the API surface used in app.py stays stable.
+# marker-pdf pulls in torch, surya-ocr, transformers, pdftext, etc.
+marker-pdf==1.10.1
+fastapi==0.118.0
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20
+
+# torch is a transitive dependency of marker-pdf. Install a CUDA build to run on
+# GPU (recommended on the WOHHUP box):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu121
+# On Apple Silicon the default wheel already supports MPS; on CPU-only machines
+# the default wheel works too (slow). Leave torch unpinned here so the CUDA index
+# above can supply the right build.
