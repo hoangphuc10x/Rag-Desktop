@@ -54,11 +54,11 @@ public sealed class AnswerService
             .ToList();
         var entities = ctx.Entities.Select(e => e.Name).ToList();
         var relations = ctx.Relations
-            .Select(r => $"{r.SrcName} —{r.Type ?? "liên quan"}→ {r.DstName}")
+            .Select(r => $"{r.SrcName} —{r.Type ?? "related"}→ {r.DstName}")
             .Distinct().ToList();
 
         if (!ctx.Ready || ctx.Chunks.Count == 0)
-            return new RagAnswer(ctx.Note ?? "Không có ngữ cảnh phù hợp.", citations, entities, relations,
+            return new RagAnswer(ctx.Note ?? "No relevant context.", citations, entities, relations,
                 Grounded: false, Note: ctx.Note);
 
         if (!_chat.IsAvailable)
@@ -66,7 +66,7 @@ public sealed class AnswerService
             // No LLM configured: return the most relevant snippets as an extractive fallback.
             var extractive = string.Join("\n\n", ctx.Chunks.Take(3).Select((c, i) => $"[{i + 1}] {Snippet(c.Text)}"));
             return new RagAnswer(extractive, citations, entities, relations, Grounded: false,
-                Note: "Chưa cấu hình model trả lời — hiển thị trích đoạn liên quan nhất.");
+                Note: "No answering model configured — showing the most relevant excerpts.");
         }
 
         var prompt = BuildPrompt(question, ctx.Chunks);
@@ -81,7 +81,7 @@ public sealed class AnswerService
             _log.LogWarning("Answer generation failed: {Msg}", ex.Message);
             var extractive = string.Join("\n\n", ctx.Chunks.Take(3).Select((c, i) => $"[{i + 1}] {Snippet(c.Text)}"));
             return new RagAnswer(extractive, citations, entities, relations, Grounded: false,
-                Note: $"Lỗi khi gọi model trả lời ({ex.Message}). Hiển thị trích đoạn.");
+                Note: $"Error calling the answering model ({ex.Message}). Showing excerpts.");
         }
     }
 
@@ -94,7 +94,7 @@ public sealed class AnswerService
             var c = chunks[i];
             var src = c.DocTitle ?? (c.SourcePath is null ? "?" : Path.GetFileName(c.SourcePath));
             var page = c.PageFrom is int p ? $", p.{p}" : "";
-            sb.Append($"[{i + 1}] (nguồn: {src}{page})\n");
+            sb.Append($"[{i + 1}] (source: {src}{page})\n");
             sb.Append(Truncate(c.Text, MaxChunkChars)).Append("\n\n");
         }
         sb.Append("QUESTION: ").Append(question);

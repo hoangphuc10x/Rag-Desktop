@@ -39,13 +39,13 @@ public sealed class GraphRagRetriever
     public async Task<RetrievedContext> RetrieveAsync(string question, CancellationToken ct)
     {
         if (!_embed.IsAvailable)
-            return Empty("Embeddings chưa cấu hình — không thể truy vấn RAG.");
+            return Empty("Embeddings not configured — cannot query RAG.");
         if (string.IsNullOrWhiteSpace(question))
-            return Empty("Câu hỏi trống.");
+            return Empty("Empty question.");
 
         var qv = await _embed.EmbedAsync(new[] { question }, ct);
         if (qv.Length == 0 || qv[0].Length == 0)
-            return Empty("Không tạo được embedding cho câu hỏi.");
+            return Empty("Failed to create an embedding for the question.");
         var qvec = qv[0];
 
         var vectorChunks = _store.SearchChunks(qvec, _opts.TopKChunks);
@@ -69,7 +69,7 @@ public sealed class GraphRagRetriever
         var ranked = Merge(vectorChunks, graphChunks).Take(_opts.MaxContextChunks).ToList();
         if (ranked.Count == 0)
             return new RetrievedContext(ranked, matchedEntities, relations, Ready: true,
-                Note: "Kho RAG chưa có dữ liệu phù hợp (hãy nạp tài liệu trước).");
+                Note: "No matching data in the RAG store yet (ingest documents first).");
 
         return new RetrievedContext(ranked, matchedEntities, relations, Ready: true, Note: null);
     }

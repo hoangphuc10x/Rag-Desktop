@@ -1,0 +1,42 @@
+name: Release (macOS)
+
+# Push a version tag to build, package with Velopack, and publish a GitHub Release:
+#   git tag v1.0.1 && git push origin v1.0.1
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write   # required for vpk to create the GitHub Release
+
+jobs:
+  release-macos:
+    runs-on: macos-14   # Apple Silicon runner
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Derive version from tag
+        id: ver
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Velopack CLI
+        run: dotnet tool install -g vpk --version 1.2.0
+
+      - name: Publish (self-contained osx-arm64)
+        run: RID=osx-arm64 bash scripts/publish.sh
+
+      - name: Package + publish GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: RID=osx-arm64 bash scripts/package-release.sh "${{ steps.ver.outputs.version }}"

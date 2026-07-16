@@ -18,7 +18,7 @@ BIND Ingestion — convert PDF/Word/Excel/… into AI-friendly Markdown, and que
 
 Usage:
   bind-ingest <input> [options]        Convert file/dir → Markdown and index into the Graph-RAG store.
-  bind-ingest ask "<câu hỏi>" [options] Ask a question over the indexed corpus.
+  bind-ingest ask "<question>" [options] Ask a question over the indexed corpus.
 
   <input>              A file or a directory to convert.
 
@@ -74,7 +74,7 @@ var config = new ConfigurationBuilder()
 
 var ingestion = config.GetSection("Ingestion").Get<IngestionOptions>() ?? new IngestionOptions();
 var ai = config.GetSection("Ai").Get<AiOptions>() ?? new AiOptions();
-var marker = config.GetSection("Marker").Get<MarkerOptions>() ?? new MarkerOptions();
+var docling = config.GetSection("Docling").Get<DoclingOptions>() ?? new DoclingOptions();
 var rag = config.GetSection("Rag").Get<RagOptions>() ?? new RagOptions();
 
 // 'ask' verb: everything after it (that isn't a flag) is the question.
@@ -124,29 +124,29 @@ Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); log.LogWarn
 if (askMode)
 {
     var question = string.Join(' ', questionParts).Trim();
-    if (question.Length == 0) { log.LogError("Cần câu hỏi. Ví dụ: bind-ingest ask \"câu hỏi của bạn\""); return 2; }
+    if (question.Length == 0) { log.LogError("A question is required. Example: bind-ingest ask \"your question\""); return 2; }
 
     IChatModel askChat = ChatModelFactory.Create(ai, log);
     using var ragAsk = RagService.Create(rag, askChat, ai.MaxTokens, defaultDbPath, log);
     var st = ragAsk.Stats();
-    log.LogInformation("RAG: {Docs} tài liệu · {Chunks} chunk · {Entities} thực thể · {Rel} quan hệ ({Db})",
+    log.LogInformation("RAG: {Docs} documents · {Chunks} chunks · {Entities} entities · {Rel} relations ({Db})",
         st.Documents, st.Chunks, st.Entities, st.Relations, st.DatabasePath);
     if (!ragAsk.EmbeddingsAvailable)
-        log.LogWarning("Embeddings không khả dụng — cần Ollama + model '{Model}'.", rag.Embeddings.Model);
+        log.LogWarning("Embeddings unavailable — need Ollama + model '{Model}'.", rag.Embeddings.Model);
 
     RagAnswer answer;
     try { answer = await ragAsk.AskAsync(question, cts.Token); }
-    catch (OperationCanceledException) { log.LogWarning("Đã huỷ."); return 130; }
+    catch (OperationCanceledException) { log.LogWarning("Cancelled."); return 130; }
 
     Console.WriteLine();
     Console.WriteLine(answer.Answer);
     if (answer.Citations.Count > 0)
     {
-        Console.WriteLine("\nNguồn:");
+        Console.WriteLine("\nSources:");
         foreach (var c in answer.Citations)
         {
             var src = c.DocTitle ?? (c.SourcePath is null ? "?" : Path.GetFileName(c.SourcePath));
-            Console.WriteLine($"  [{c.Index}] {src}{(c.Page is int p ? $", tr.{p}" : "")}");
+            Console.WriteLine($"  [{c.Index}] {src}{(c.Page is int p ? $", p.{p}" : "")}");
         }
     }
     if (answer.Note is not null) log.LogInformation("({Note})", answer.Note);
@@ -192,9 +192,12 @@ else if (ingestion.GenerateAiMetadata && !chat.IsAvailable)
 }
 
 // ---- run ----
-if (marker.Enabled)
-    log.LogInformation("PDF: Marker service {Url} (fallback PdfPig: {Fb})", marker.BaseUrl, marker.FallbackToPdfPig);
-var selector = ExtractorSelector.CreateDefault(marker, ocr, log);
+if (docling.Enabled)
+    log.LogInformation("PDF: Docling CLI '{Exe}' ({State}, fallback PdfPig: {Fb})",
+        docling.Executable,
+        DoclingExtractor.IsInstalled(docling.Executable) ? "available" : "MISSING",
+        docling.FallbackToPdfPig);
+var selector = ExtractorSelector.CreateDefault(docling, ocr, log);
 
 var pipeline = new IngestionPipeline(selector, chat, ingestion, log);
 
@@ -226,9 +229,9 @@ if (doIndex && ok > 0)
     IChatModel ragChat = chatReachable ? chat : new NullChatModel();
     using var ragSvc = RagService.Create(rag, ragChat, ai.MaxTokens, defaultDbPath, log);
     if (!ragSvc.EmbeddingsAvailable)
-        log.LogWarning("Embeddings không khả dụng ({Model}) — nạp graph nhưng thiếu vector; 'ask' sẽ hạn chế.", rag.Embeddings.Model);
+        log.LogWarning("Embeddings unavailable ({Model}) — graph built but vectors missing; 'ask' will be limited.", rag.Embeddings.Model);
     else if (!ragSvc.GraphEnabled)
-        log.LogInformation("Chỉ lập chỉ mục vector (graph tắt hoặc AI không sẵn sàng).");
+        log.LogInformation("Vector-only indexing (graph disabled or AI unavailable).");
 
     foreach (var r in results.Where(r => r.Success && r.OutputPath is not null && r.Metadata is not null))
     {
@@ -238,11 +241,11 @@ if (doIndex && ok > 0)
             await ragSvc.IndexAsync(mdText, r.Metadata!, cts.Token);
         }
         catch (OperationCanceledException) { break; }
-        catch (Exception ex) { log.LogWarning("Index lỗi {File}: {Msg}", Path.GetFileName(r.SourcePath), ex.Message); }
+        catch (Exception ex) { log.LogWarning("Index error {File}: {Msg}", Path.GetFileName(r.SourcePath), ex.Message); }
     }
 
     var s = ragSvc.Stats();
-    log.LogInformation("RAG store: {Docs} tài liệu · {Chunks} chunk · {Entities} thực thể · {Rel} quan hệ → {Db}",
+    log.LogInformation("RAG store: {Docs} documents · {Chunks} chunks · {Entities} entities · {Rel} relations → {Db}",
         s.Documents, s.Chunks, s.Entities, s.Relations, s.DatabasePath);
 }
 

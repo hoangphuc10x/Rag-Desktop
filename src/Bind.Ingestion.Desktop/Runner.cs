@@ -42,7 +42,7 @@ public static class Runner
         ConvertRequest req,
         AiOptions baseAi,
         IngestionOptions baseIngestion,
-        MarkerOptions marker,
+        DoclingOptions docling,
         RagOptions rag,
         RagStore? ragStore,
         ILoggerFactory loggerFactory,
@@ -50,9 +50,18 @@ public static class Runner
     {
         var log = loggerFactory.CreateLogger("bind");
 
+        // The same imported PDF fans out into two INDEPENDENT flows (neither blocks the other):
+        //   • Flow B (Docling → Markdown): converts the file and saves a readable .md into the project's
+        //     docs/ folder (RAG-DESKTOP/docs/<original name>.md). Runs first, so the .md is persisted
+        //     even if vectorising later fails.
+        //   • Flow A (vectors for answering): embeds + builds the knowledge graph into the shared RAG
+        //     store. Wrapped so an embedding/graph failure never affects the already-saved .md.
+        var docsDir = ResolveProjectDocsDir(fallbackBase: outputDir);
+
         var options = new IngestionOptions
         {
-            OutputDirectory = outputDir,
+            OutputDirectory = docsDir,
+            PreserveOriginalFileName = true,
             Recursive = true,
             Overwrite = true,
             ExtractImages = baseIngestion.ExtractImages,
@@ -89,7 +98,7 @@ public static class Runner
             }
             catch (Exception ex)
             {
-                note = $"AI '{chat.Name}' không kết nối được ({ex.Message}). Dùng metadata heuristic.";
+                note = $"AI '{chat.Name}' is unreachable ({ex.Message}). Falling back to heuristic metadata.";
                 log.LogWarning("{Note}", note);
                 options.GenerateAiMetadata = false;
                 chat = new NullChatModel();
@@ -97,13 +106,17 @@ public static class Runner
         }
         else if (options.GenerateAiMetadata && !chat.IsAvailable)
         {
-            note = "Chưa cấu hình AI (thiếu key/endpoint). Dùng metadata heuristic.";
+            note = "AI not configured (missing key/endpoint). Falling back to heuristic metadata.";
             options.GenerateAiMetadata = false;
         }
 
         IOcrEngine ocr = options.EnableOcr ? new TesseractCliOcrEngine(log) : new NullOcrEngine();
-        var selector = ExtractorSelector.CreateDefault(marker, ocr, log);
+        var selector = ExtractorSelector.CreateDefault(docling, ocr, log);
 
+        // ===== FLOW B: Docling → Markdown (saved to RAG-DESKTOP/docs/) =====
+        // PDFs go through the Docling CLI (with in-process PdfPig fallback if it's missing/fails), so this
+        // flow still produces a .md even when Docling is unavailable.
+        log.LogInformation("Flow B (Docling → Markdown): converting into {Docs}", docsDir);
         var pipeline = new IngestionPipeline(selector, chat, options, log);
         var results = await pipeline.IngestAsync(inputPath, ct);
 
@@ -126,14 +139,17 @@ public static class Runner
                 Markdown: markdown));
         }
 
-        // ---- index into the shared Graph-RAG store ----
+        // ===== FLOW A: vectors for answering (embeddings + graph → shared RAG store) =====
+        // Independent of Flow B: it reuses the converted Markdown (best quality when Docling is installed,
+        // PdfPig fallback otherwise), and every failure is caught so it can never undo the saved .md.
         int? indexedChunks = null, indexedEntities = null, indexedRelations = null;
         if (req.Index && ragStore is not null)
         {
+            log.LogInformation("Flow A (vectors): indexing into RAG store {Db}", ragStore.DatabasePath);
             // `chat` is the (health-checked) model: real when reachable, Null otherwise → graph auto-disables.
             using var ragSvc = RagService.Create(rag, chat, baseAi.MaxTokens, ragStore, log);
             if (!ragSvc.EmbeddingsAvailable)
-                note = Append(note, $"Embeddings ({rag.Embeddings.Model}) không khả dụng — chạy Ollama để lập chỉ mục RAG.");
+                note = Append(note, $"Embeddings ({rag.Embeddings.Model}) unavailable — run Ollama to index into RAG.");
 
             int c = 0, e = 0, rl = 0;
             foreach (var d in dtos.Where(d => d.Success && d.Markdown is not null && d.Metadata is not null))
@@ -144,14 +160,29 @@ public static class Runner
                     c += res.Chunks; e += res.Entities; rl += res.Relations;
                 }
                 catch (OperationCanceledException) { break; }
-                catch (Exception ex) { log.LogWarning("Index lỗi {File}: {Msg}", Path.GetFileName(d.Source), ex.Message); }
+                catch (Exception ex) { log.LogWarning("Flow A index error {File}: {Msg}", Path.GetFileName(d.Source), ex.Message); }
             }
             indexedChunks = c; indexedEntities = e; indexedRelations = rl;
         }
 
-        return new ConvertResponse(Path.GetFullPath(outputDir), note, dtos, indexedChunks, indexedEntities, indexedRelations);
+        return new ConvertResponse(Path.GetFullPath(docsDir), note, dtos, indexedChunks, indexedEntities, indexedRelations);
     }
 
     private static string? Append(string? note, string extra) =>
         string.IsNullOrEmpty(note) ? extra : note + " " + extra;
+
+    /// <summary>
+    /// Resolves the project's <c>docs/</c> folder (RAG-DESKTOP/docs) by walking up from the app base
+    /// directory to the folder that holds the solution file. Falls back to <c>&lt;fallbackBase&gt;/docs</c>
+    /// when running outside the source tree (e.g. a published app).
+    /// </summary>
+    private static string ResolveProjectDocsDir(string fallbackBase)
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "Bind.Ingestion.sln")))
+                return Path.Combine(dir.FullName, "docs");
+        }
+        return Path.Combine(fallbackBase, "docs");
+    }
 }
