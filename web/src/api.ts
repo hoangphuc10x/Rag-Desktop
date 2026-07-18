@@ -109,6 +109,39 @@ export interface RagStats {
   vectorAcceleration: boolean
 }
 
+export interface DocInfo {
+  path: string
+  title: string
+}
+
+export interface HeadingNode {
+  id: number
+  level: number
+  title: string
+  path: string
+}
+
+export interface SummaryResult {
+  summary: string
+  sectionTitle?: string
+  sectionPath?: string
+  sourceChars: number
+  grounded: boolean
+  note?: string
+}
+
+export interface WebSource {
+  title: string
+  url: string
+}
+
+export interface WebSourceResult {
+  available: boolean
+  answer: string
+  sources: WebSource[]
+  note?: string
+}
+
 export interface UpdateStatus {
   installed: boolean
   currentVersion?: string
@@ -186,6 +219,38 @@ export async function ragStats(): Promise<RagStats> {
 
 export async function ragReset(): Promise<RagStats> {
   const r = await fetch('/api/rag/reset', { method: 'POST' })
+  if (!r.ok) return asError(r)
+  return r.json()
+}
+
+export async function listDocs(): Promise<DocInfo[]> {
+  const r = await fetch('/api/docs')
+  if (!r.ok) return asError(r)
+  return r.json()
+}
+
+export async function docOutline(path: string): Promise<HeadingNode[]> {
+  const r = await fetch('/api/docs/outline?path=' + encodeURIComponent(path))
+  if (!r.ok) return asError(r)
+  return r.json()
+}
+
+export async function summarize(path: string, headingId?: number): Promise<SummaryResult> {
+  const r = await fetch('/api/summarize', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, headingId: headingId ?? null }),
+  })
+  if (!r.ok) return asError(r)
+  return r.json()
+}
+
+export async function findSources(text: string): Promise<WebSourceResult> {
+  const r = await fetch('/api/find-sources', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  })
   if (!r.ok) return asError(r)
   return r.json()
 }

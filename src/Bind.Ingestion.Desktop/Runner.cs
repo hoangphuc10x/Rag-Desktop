@@ -56,7 +56,7 @@ public static class Runner
         //     even if vectorising later fails.
         //   • Flow A (vectors for answering): embeds + builds the knowledge graph into the shared RAG
         //     store. Wrapped so an embedding/graph failure never affects the already-saved .md.
-        var docsDir = ResolveProjectDocsDir(fallbackBase: outputDir);
+        var docsDir = DocsLibrary.ResolveDocsDir(fallbackBase: outputDir);
 
         var options = new IngestionOptions
         {
@@ -170,19 +170,4 @@ public static class Runner
 
     private static string? Append(string? note, string extra) =>
         string.IsNullOrEmpty(note) ? extra : note + " " + extra;
-
-    /// <summary>
-    /// Resolves the project's <c>docs/</c> folder (RAG-DESKTOP/docs) by walking up from the app base
-    /// directory to the folder that holds the solution file. Falls back to <c>&lt;fallbackBase&gt;/docs</c>
-    /// when running outside the source tree (e.g. a published app).
-    /// </summary>
-    private static string ResolveProjectDocsDir(string fallbackBase)
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "Bind.Ingestion.sln")))
-                return Path.Combine(dir.FullName, "docs");
-        }
-        return Path.Combine(fallbackBase, "docs");
-    }
 }

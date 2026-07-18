@@ -2,14 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { marked } from 'marked'
 import {
   getStatus, reveal, uploadFiles, ragAsk, ragStats, ragReset, checkUpdate, applyUpdate,
-  getOllama, saveSetup, pullModel,
+  getOllama, saveSetup, pullModel, listDocs, docOutline, summarize, findSources,
   type ConvertOptions, type FileResult, type Status, type RagAnswer, type RagStats,
-  type OllamaStatus, type SetupConfig,
+  type OllamaStatus, type SetupConfig, type DocInfo, type HeadingNode, type SummaryResult,
+  type WebSourceResult,
 } from './api'
 
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
-  const [tab, setTab] = useState<'ingest' | 'ask'>('ingest')
+  const [tab, setTab] = useState<'ingest' | 'ask' | 'summarize'>('ingest')
   const [outputDir, setOutputDir] = useState('')
   const [opts, setOpts] = useState<ConvertOptions>({ provider: 'local', model: '', ai: true, ocr: true, chunks: false, index: true })
 
@@ -87,6 +88,7 @@ export default function App() {
         <div className="tabs">
           <button className={'tab' + (tab === 'ingest' ? ' active' : '')} onClick={() => setTab('ingest')}>Ingest</button>
           <button className={'tab' + (tab === 'ask' ? ' active' : '')} onClick={() => setTab('ask')}>Ask</button>
+          <button className={'tab' + (tab === 'summarize' ? ' active' : '')} onClick={() => setTab('summarize')}>Tóm tắt</button>
         </div>
         <div className="badges" role="status" aria-label="Trạng thái công cụ">
           <Badge label="Docling" ok={status ? status.docling : undefined}
@@ -197,8 +199,10 @@ export default function App() {
               <div className="placeholder">Select a file in the middle to view its Markdown &amp; metadata.</div>}
           </main>
         </div>
-      ) : (
+      ) : tab === 'ask' ? (
         <AskView />
+      ) : (
+        <SummarizeView mode={status?.mode} />
       )}
     </div>
   )
@@ -376,6 +380,157 @@ function AskView() {
         )}
         <button className="link" onClick={doReset}>Clear index</button>
       </aside>
+    </div>
+  )
+}
+
+function SummarizeView({ mode }: { mode?: string }) {
+  const [docs, setDocs] = useState<DocInfo[]>([])
+  const [path, setPath] = useState('')
+  const [outline, setOutline] = useState<HeadingNode[]>([])
+  const [headingId, setHeadingId] = useState<number | ''>('') // '' = whole document
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<SummaryResult | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+
+  const isCloud = mode === 'cloud'
+
+  useEffect(() => { listDocs().then(setDocs).catch((e) => setErr(String(e))) }, [])
+
+  function selectDoc(p: string) {
+    setPath(p); setOutline([]); setHeadingId(''); setResult(null); setErr(null)
+    if (!p) return
+    docOutline(p).then(setOutline).catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+  }
+
+  function run() {
+    if (!path || busy) return
+    setBusy(true); setErr(null); setResult(null)
+    summarize(path, headingId === '' ? undefined : headingId)
+      .then(setResult)
+      .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false))
+  }
+
+  const html = useMemo(() => (result?.summary ? marked.parse(result.summary) as string : ''), [result])
+  const docTitle = docs.find((d) => d.path === path)?.title
+
+  return (
+    <div className="askview">
+      <div className="askmain">
+        <div className="chat">
+          {docs.length === 0 && <div className="empty">Chưa có tài liệu nào — hãy nạp tài liệu ở tab “Ingest” trước.</div>}
+          {docs.length > 0 && !result && !busy && (
+            <div className="empty">Chọn tài liệu và một chương/mục ở bên phải, rồi bấm “Tóm tắt”.</div>
+          )}
+          {busy && <div className="empty">Đang tóm tắt…</div>}
+          {result && (
+            <div className="turn">
+              <div className="abubble">
+                <div className="chips-label">
+                  Nguồn: {docTitle ?? fileName(path)}
+                  {result.sectionPath ? ` · ${result.sectionPath}` : ' · Toàn bộ tài liệu'}
+                </div>
+                {!result.grounded && result.note && <div className="alert note">{result.note}</div>}
+                <div className="rendered" dangerouslySetInnerHTML={{ __html: html }} />
+              </div>
+            </div>
+          )}
+          {err && <div className="alert err">{err}</div>}
+          <SourceFinder isCloud={isCloud} seed={result?.summary} />
+        </div>
+      </div>
+      <aside className="askside">
+        <label className="field small">
+          <span>Tài liệu</span>
+          <select value={path} onChange={(e) => selectDoc(e.target.value)}>
+            <option value="">— chọn tài liệu —</option>
+            {docs.map((d) => <option key={d.path} value={d.path}>{d.title}</option>)}
+          </select>
+        </label>
+
+        {path && (
+          <label className="field small">
+            <span>Phạm vi</span>
+            <select value={headingId} onChange={(e) => setHeadingId(e.target.value === '' ? '' : Number(e.target.value))}>
+              <option value="">Toàn bộ tài liệu</option>
+              {outline.map((h) => (
+                <option key={h.id} value={h.id}>{' '.repeat((h.level - 1) * 2)}{h.title}</option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        <button className="primary" disabled={!path || busy} onClick={run}>{busy ? 'Đang tóm tắt…' : 'Tóm tắt →'}</button>
+        {path && outline.length === 0 && (
+          <div className="dim" style={{ fontSize: 11 }}>Tài liệu không có tiêu đề chương/mục — chỉ tóm tắt được toàn bộ.</div>
+        )}
+      </aside>
+    </div>
+  )
+}
+
+// Trace where a passage's information comes from on the public web (needs Gemini cloud mode).
+function SourceFinder({ isCloud, seed }: { isCloud: boolean; seed?: string }) {
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [res, setRes] = useState<WebSourceResult | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+
+  function run() {
+    const passage = text.trim()
+    if (!passage || busy) return
+    setBusy(true); setErr(null); setRes(null)
+    findSources(passage)
+      .then(setRes)
+      .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false))
+  }
+
+  const answerHtml = useMemo(() => (res?.answer ? marked.parse(res.answer) as string : ''), [res])
+
+  return (
+    <div className="turn">
+      <div className="abubble">
+        <div className="chips-label">Tìm nguồn trên Internet</div>
+        {!isCloud ? (
+          <div className="alert note">
+            Tính năng này dùng Google Search của Gemini. Hãy vào <b>Cài đặt</b> và chọn chế độ <b>Cloud · Gemini</b> để bật.
+          </div>
+        ) : (
+          <>
+            <p className="dim" style={{ fontSize: 12 }}>
+              Dán một đoạn/nhận định để tra cứu nguồn gốc trên web.
+              {seed && <> <button className="link" onClick={() => setText(seed)}>Dùng bản tóm tắt</button></>}
+            </p>
+            <textarea value={text} rows={3} placeholder="Dán đoạn văn cần tìm nguồn…"
+                      onChange={(e) => setText(e.target.value)}
+                      style={{ width: '100%', resize: 'vertical' }} />
+            <div className="pickrow" style={{ marginTop: 6 }}>
+              <button className="primary" disabled={busy || !text.trim()} onClick={run}>
+                {busy ? 'Đang tra cứu…' : 'Tìm nguồn →'}
+              </button>
+            </div>
+            {err && <div className="alert err">{err}</div>}
+            {res && (
+              <>
+                {res.note && <div className="alert note">{res.note}</div>}
+                {res.answer && <div className="rendered" dangerouslySetInnerHTML={{ __html: answerHtml }} />}
+                {res.sources.length > 0 && (
+                  <div className="cites">
+                    <span className="chips-label">Nguồn web</span>
+                    {res.sources.map((s, i) => (
+                      <a key={i} className="cite" href={s.url} target="_blank" rel="noreferrer" title={s.url}>
+                        [{i + 1}] {s.title}
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
     </div>
   )
 }

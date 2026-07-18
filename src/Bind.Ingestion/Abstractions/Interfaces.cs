@@ -26,6 +26,22 @@ public interface IChatModel
     Task<string> CompleteAsync(string systemPrompt, string userPrompt, int maxTokens, CancellationToken ct);
 }
 
+/// <summary>A web page cited by a web-grounded answer.</summary>
+public sealed record WebSource(string Title, string Url);
+
+/// <summary>A model answer plus the web sources it was grounded on.</summary>
+public sealed record GroundedResult(string Answer, System.Collections.Generic.IReadOnlyList<WebSource> Sources);
+
+/// <summary>
+/// Optional capability for models that can search the public web and return grounded citations
+/// (e.g. Gemini + Google Search grounding). Implemented only by providers that support it.
+/// </summary>
+public interface IGroundedChatModel : IChatModel
+{
+    /// <summary>Answer using live web search; returns the text and the web pages it drew on.</summary>
+    Task<GroundedResult> SearchGroundedAsync(string systemPrompt, string userPrompt, int maxTokens, CancellationToken ct);
+}
+
 /// <summary>Optional vision model that describes an image (local Florence-2 or a cloud vision model).</summary>
 public interface IImageCaptioner
 {

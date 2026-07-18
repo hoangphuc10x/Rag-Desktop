@@ -8,9 +8,11 @@ using Bind.Ingestion.Abstractions;
 using Bind.Ingestion.Ai;
 using Bind.Ingestion.Desktop;
 using Bind.Ingestion.Extraction;
+using Bind.Ingestion.Markdown;
 using Bind.Ingestion.Models;
 using Bind.Ingestion.Util;
 using Bind.Rag;
+using Bind.Rag.Query;
 using Bind.Rag.Store;
 using Photino.NET;
 using Velopack;
@@ -86,6 +88,12 @@ if (askChat.IsAvailable)
     }
 }
 var ragForAsk = RagService.Create(baseRag, askChat, baseAi.MaxTokens, ragStore, ragLog);
+
+// Summarization + web-source lookup reuse the same answering model. Summaries read the structured
+// Markdown in docs/ directly (headings preserved), so they don't depend on the vector index.
+var summaryService = new SummaryService(askChat, baseAi.MaxTokens, ragLog);
+var webSourceFinder = new WebSourceFinder(askChat, baseAi.MaxTokens, ragLog);
+var docsDir = DocsLibrary.ResolveDocsDir(defaultOut);
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -169,6 +177,38 @@ app.MapPost("/api/rag/ask", async (AskRequest r, CancellationToken ct) =>
 });
 
 app.MapGet("/api/rag/stats", () => Results.Ok(ragForAsk.Stats()));
+
+// ---- documents + summarization ----
+// List the ingested Markdown documents available to summarize.
+app.MapGet("/api/docs", () => Results.Ok(DocsLibrary.List(docsDir)));
+
+// Table of contents (ATX headings) of one document, so the UI can pick a chapter/section.
+app.MapGet("/api/docs/outline", async (string path, CancellationToken ct) =>
+{
+    var full = DocsLibrary.SafePath(docsDir, path);
+    if (full is null) return Results.BadRequest(new { error = "Không tìm thấy tài liệu." });
+    var md = await File.ReadAllTextAsync(full, ct);
+    return Results.Ok(MarkdownOutline.Parse(md));
+});
+
+// Summarize the whole document, or one section when headingId is provided.
+app.MapPost("/api/summarize", async (SummarizeRequest r, CancellationToken ct) =>
+{
+    var full = DocsLibrary.SafePath(docsDir, r.Path);
+    if (full is null) return Results.BadRequest(new { error = "Không tìm thấy tài liệu." });
+    var md = await File.ReadAllTextAsync(full, ct);
+    var result = await summaryService.SummarizeAsync(md, r.HeadingId, ct);
+    return Results.Ok(result);
+});
+
+// Trace where a passage's information originates on the public web (Gemini Google Search grounding).
+app.MapPost("/api/find-sources", async (FindSourcesRequest r, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(r.Text))
+        return Results.BadRequest(new { error = "Chưa có nội dung." });
+    var result = await webSourceFinder.FindAsync(r.Text!, ct);
+    return Results.Ok(result);
+});
 
 // ---- self-update (Velopack + GitHub Releases) ----
 app.MapGet("/api/update/check", async (CancellationToken ct) =>
@@ -362,3 +402,5 @@ static string? SafeDestination(string rootFull, string rawName)
 record RevealRequest(string Path);
 record AskRequest(string? Question);
 record SetupRequest(string? Mode, string? Provider, string? Model, string? ApiKey);
+record SummarizeRequest(string? Path, int? HeadingId);
+record FindSourcesRequest(string? Text);

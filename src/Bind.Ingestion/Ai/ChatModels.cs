@@ -77,8 +77,8 @@ public sealed class OpenAiCompatibleChatModel : IChatModel
     private static string EnsureTrailingSlash(string url) => url.EndsWith('/') ? url : url + "/";
 }
 
-/// <summary>Google Gemini via the Generative Language REST API.</summary>
-public sealed class GeminiChatModel : IChatModel
+/// <summary>Google Gemini via the Generative Language REST API. Supports Google Search grounding.</summary>
+public sealed class GeminiChatModel : IGroundedChatModel
 {
     private readonly HttpClient _http;
     private readonly string _model;
@@ -126,6 +126,55 @@ public sealed class GeminiChatModel : IChatModel
         foreach (var part in candidates[0].GetProperty("content").GetProperty("parts").EnumerateArray())
             if (part.TryGetProperty("text", out var t)) sb.Append(t.GetString());
         return sb.ToString();
+    }
+
+    public async Task<GroundedResult> SearchGroundedAsync(string systemPrompt, string userPrompt, int maxTokens, CancellationToken ct)
+    {
+        // Enable Google Search grounding (the `google_search` tool is the Gemini 2.x form).
+        var payload = new
+        {
+            system_instruction = new { parts = new[] { new { text = systemPrompt } } },
+            contents = new[]
+            {
+                new { role = "user", parts = new[] { new { text = userPrompt } } },
+            },
+            tools = new object[] { new { google_search = new { } } },
+            generationConfig = new { maxOutputTokens = maxTokens, temperature = _temperature },
+        };
+
+        var url = $"v1beta/models/{_model}:generateContent?key={Uri.EscapeDataString(_apiKey)}";
+        using var resp = await _http.PostAsJsonAsync(url, payload, ct);
+        resp.EnsureSuccessStatusCode();
+
+        await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+        using var json = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+
+        if (!json.RootElement.TryGetProperty("candidates", out var candidates) || candidates.GetArrayLength() == 0)
+            return new GroundedResult(string.Empty, Array.Empty<WebSource>());
+
+        var candidate = candidates[0];
+
+        var sb = new StringBuilder();
+        if (candidate.TryGetProperty("content", out var content) && content.TryGetProperty("parts", out var parts))
+            foreach (var part in parts.EnumerateArray())
+                if (part.TryGetProperty("text", out var t)) sb.Append(t.GetString());
+
+        var sources = new List<WebSource>();
+        var seen = new HashSet<string>();
+        if (candidate.TryGetProperty("groundingMetadata", out var gm) &&
+            gm.TryGetProperty("groundingChunks", out var chunks) && chunks.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var c in chunks.EnumerateArray())
+            {
+                if (!c.TryGetProperty("web", out var web)) continue;
+                var uri = web.TryGetProperty("uri", out var u) ? u.GetString() : null;
+                if (string.IsNullOrWhiteSpace(uri) || !seen.Add(uri)) continue;
+                var title = web.TryGetProperty("title", out var ti) ? ti.GetString() : null;
+                sources.Add(new WebSource(string.IsNullOrWhiteSpace(title) ? uri! : title!, uri!));
+            }
+        }
+
+        return new GroundedResult(sb.ToString(), sources);
     }
 }
 
