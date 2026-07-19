@@ -1,67 +1,59 @@
 # Bind — RAG-DESKTOP (Graph-RAG)
 
-A **desktop RAG** system: ingest **PDF / Word / Excel / CSV / HTML / Markdown / text** (mainly **PDF**) →
-AI-friendly **Markdown + YAML frontmatter**, **automatic metadata tagging**, while also **building a knowledge graph**
-(entities + relations) and a vector index — then **ask questions** in natural language, with answers **that include source citations**.
+Hệ **RAG cho desktop**: nạp **PDF / Word / Excel / CSV / HTML / Markdown / text** (chủ yếu **PDF**) →
+**Markdown + YAML frontmatter** thân thiện AI, **tự gán metadata**, đồng thời **dựng knowledge graph**
+(thực thể + quan hệ) và vector index — rồi **hỏi–đáp** bằng ngôn ngữ tự nhiên, trả lời **kèm trích dẫn nguồn**.
 
-- **.NET 8** is the RAG brain (orchestrates extraction, graph building, embedding, retrieval, answering) — runs on both **macOS (Apple Silicon)** and Windows.
-- **PDFs are converted by the [Docling](https://github.com/docling-project/docling) CLI** (`docling`, `pip install docling`) — far higher quality (layout, tables, formulas, images). If `docling` isn't installed → automatic **fallback** to PdfPig in-process.
-- **Lightweight Graph-RAG (LightRAG)**: each chunk is extracted by the LLM (entities, relations); a query = vector search → 1–2 hop expansion in the graph → LLM answers with citations.
-- **Embedded store**: **SQLite + sqlite-vec** (a single `rag.db` file, no server needed). Without the sqlite-vec binary, it falls back to cosine in C#.
-- **Embeddings**: **Ollama `bge-m3`** (1024d, multilingual / good for Vietnamese) via an OpenAI-compatible endpoint.
-- **AI answering/metadata**: local (Ollama/LM Studio) or cloud (Anthropic SDK, OpenAI, Gemini).
-- Graceful degradation: even without Docling/AI/OCR/embeddings you can still ingest Markdown; only the query part is limited.
+- **.NET 8** là bộ não RAG (điều phối extract, dựng graph, embedding, retrieval, trả lời) — chạy **macOS (Apple Silicon)** lẫn Windows.
+- **PDF xử lý bằng service Python riêng** (`services/marker-pdf`): FastAPI + **marker-pdf**, **Python 3.10**, chạy **GPU** — chất lượng cao hơn hẳn (layout, bảng, công thức, ảnh). Nếu service không chạy → tự **fallback** PdfPig in-process.
+- **Graph-RAG kiểu nhẹ (LightRAG)**: mỗi chunk được LLM trích (thực thể, quan hệ); truy vấn = vector search → mở rộng 1–2 hop trong đồ thị → LLM trả lời có trích dẫn.
+- **Store nhúng**: **SQLite + sqlite-vec** (một file `rag.db`, không cần server). Không có binary sqlite-vec thì tự dùng cosine trong C#.
+- **Embeddings**: **Ollama `bge-m3`** (1024d, đa ngôn ngữ / tiếng Việt tốt) qua endpoint OpenAI-compatible.
+- **AI trả lời/metadata**: local (Ollama/LM Studio) hoặc cloud (Anthropic SDK, OpenAI, Gemini).
+- Suy giảm mượt mà: thiếu Marker/AI/OCR/embeddings vẫn nạp được Markdown; chỉ giới hạn phần truy vấn.
 
-Use it **2 ways**: the **desktop app** (drag-and-drop to ingest documents, **Q&A** tab) or the **CLI** (`bind-ingest` to ingest, `bind-ingest ask` to query).
+Dùng theo **2 cách**: **app desktop** (kéo–thả nạp tài liệu, tab **Hỏi–đáp**) hoặc **CLI** (`bind-ingest` để nạp, `bind-ingest ask` để hỏi).
 
-## Overall architecture
+## Kiến trúc tổng thể
 
 ```
 Desktop (Photino + React) / CLI
-  ├── Ingest docs:   file → (PDF? → Docling CLI) → Markdown → chunk
-  │                  → LLM extracts entities/relations → embed → SQLite (nodes/edges/chunks/vec)
-  └── Q&A:           question → embed → vector search + graph expansion → LLM answer + citations
-        │ subprocess                             │ OpenAI-compat (chat + /v1/embeddings)
+  ├── Nạp tài liệu:  file → (PDF? → Python Marker) → Markdown → chunk
+  │                  → LLM trích thực thể/quan hệ → embed → SQLite (nodes/edges/chunks/vec)
+  └── Hỏi–đáp:        câu hỏi → embed → vector search + mở rộng đồ thị → LLM trả lời + trích dẫn
+        │ HTTP                                   │ OpenAI-compat (chat + /v1/embeddings)
         ▼                                        ▼
-  docling CLI (PDF → Markdown)                 Ollama: bge-m3 (embed) · qwen/claude (chat)
+  services/marker-pdf (FastAPI, py3.10, GPU)   Ollama: bge-m3 (embed) · qwen/claude (chat)
 ```
 
 ---
 
-## 0. Run the desktop app (window) — fastest
+## 0. Chạy app desktop (cửa sổ) — nhanh nhất
 
-The desktop app = **Photino** (native window, using WKWebView on Mac) + a **React/Vite** UI + a **.NET (Kestrel)** backend
-that calls the Ingestion pipeline directly. Runs on **both macOS and Windows**.
+App desktop = **Photino** (cửa sổ native, dùng WKWebView trên Mac) + giao diện **React/Vite** + backend **.NET (Kestrel)**
+gọi thẳng pipeline Ingestion. Chạy trên **cả macOS lẫn Windows**.
 
 ```bash
 bash scripts/run-desktop.sh
 ```
 
-On the first run the script automatically runs `npm install` + builds React into `wwwroot`, then opens the **BIND — Ingestion** window.
+Lần đầu script tự `npm install` + build React vào `wwwroot`, rồi mở cửa sổ **BIND — Ingestion**. Trong app:
+1. Dán đường dẫn một **file** hoặc **thư mục** tài liệu (hoặc **kéo–thả** tệp vào ô).
+2. Chọn tuỳ chọn: AI on/off, OCR, `.chunks`, nhà cung cấp AI + model.
+3. Bấm **Chuyển đổi →**. Xem danh sách kết quả, click từng file để xem Markdown đã render + metadata.
 
-**First-run Setup** — the app shows a one-time screen to pick the AI source (change it anytime via the **Cài đặt** button):
-- **Local · miễn phí, offline** — runs on **Ollama**. The screen detects Ollama and pulls the two small models it needs (`qwen2.5:3b` chat ~1.9GB + `bge-m3` embeddings ~1.1GB) with a progress bar. Nothing leaves the machine.
-- **Cloud · Gemini miễn phí** — paste a free API key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Uses Gemini for chat (`gemini-2.0-flash`) and embeddings (`text-embedding-004`) — **no model download**, needs internet.
-
-The choice is saved to `~/Library/Application Support/BIND/settings.json` (survives app updates); **restart the app to apply**. Switching between Local and Cloud changes the embedding dimensions, so the vector index is cleared — **re-ingest your documents after switching**.
-
-Then, in the app:
-1. Paste the path to a document **file** or **folder** (or **drag and drop** files into the box).
-2. Choose options: AI on/off, OCR, `.chunks`, AI provider + model.
-3. Click **Convert →**. Browse the result list and click each file to view the rendered Markdown + metadata.
-
-> Can't open a window (server/headless)? Run `bash scripts/run-desktop.sh --server` then open the printed URL in a browser.
+> Không mở được cửa sổ (máy chủ/headless)? Chạy `bash scripts/run-desktop.sh --server` rồi mở URL in ra bằng trình duyệt.
 
 ---
 
-## 1. Install dependencies
+## 1. Cài đặt phụ thuộc
 
 ```bash
 bash scripts/setup-macos.sh
 ```
 
-The script installs: **pandoc** (DOCX→MD), **tesseract + vie** (OCR), **poppler** (optional), **ollama** + pulls `qwen3:8b`.
-Requires the **.NET 8 SDK** (`dotnet --version` ≥ 8). If you don't have it:
+Script cài: **pandoc** (DOCX→MD), **tesseract + vie** (OCR), **poppler** (tuỳ chọn), **ollama** + kéo `qwen3:8b`.
+Cần **.NET 8 SDK** (`dotnet --version` ≥ 8). Nếu chưa có:
 
 ```bash
 curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 8.0
@@ -75,56 +67,57 @@ dotnet build Bind.Ingestion.sln -c Release
 dotnet test  Bind.Ingestion.sln
 ```
 
-## 3. Run
+## 3. Chạy
 
 ```bash
-# Ingest an entire folder (recursively) → Markdown + Graph-RAG indexing (Ollama qwen + bge-m3)
+# Nạp cả một thư mục (đệ quy) → Markdown + lập chỉ mục Graph-RAG (Ollama qwen + bge-m3)
 dotnet run --project src/Bind.Ingestion.Cli -- ./tai-lieu -o ./out
 
-# Q&A over the ingested corpus (use the same --db as the out folder)
-dotnet run --project src/Bind.Ingestion.Cli -- ask "Which part is WOHHUP responsible for?" --db ./out/rag.db
+# Hỏi–đáp trên corpus đã nạp (dùng cùng --db với thư mục out)
+dotnet run --project src/Bind.Ingestion.Cli -- ask "WOHHUP phụ trách phần nào?" --db ./out/rag.db
 
-# Convert only, without RAG indexing
+# Chỉ chuyển đổi, không lập chỉ mục RAG
 dotnet run --project src/Bind.Ingestion.Cli -- ./bao-cao.pdf -o ./out --no-index
 
-# Build the vector index but skip entity/relation extraction (faster, fewer LLM calls)
+# Lập chỉ mục vector nhưng bỏ trích thực thể/quan hệ (nhanh hơn, ít gọi LLM)
 dotnet run --project src/Bind.Ingestion.Cli -- ./tai-lieu --no-graph
 
-# Use Claude cloud to generate metadata + extract the graph
+# Dùng Claude cloud để sinh metadata + trích graph
 export ANTHROPIC_API_KEY=sk-ant-...
 dotnet run --project src/Bind.Ingestion.Cli -- ./tai-lieu --provider anthropic --model claude-opus-4-8
 ```
 
-> **High-quality PDF:** install the Docling CLI (`pipx install docling`). It's fine not to — the pipeline falls back to PdfPig automatically. The first conversion downloads Docling's models.
-> **Embeddings:** you need `ollama pull bge-m3` and `ollama serve` for indexing & Q&A.
+> **PDF chất lượng cao:** chạy service Marker trước (GPU, Python 3.10):
+> `bash scripts/run-marker.sh`. Không chạy cũng được — pipeline tự fallback PdfPig.
+> **Embeddings:** cần `ollama pull bge-m3` và `ollama serve` cho phần lập chỉ mục & hỏi–đáp.
 
-After building, you can call the launcher directly:
+Sau khi build có thể gọi thẳng launcher:
 ```bash
 ./src/Bind.Ingestion.Cli/bin/Release/net8.0/bind-ingest ./tai-lieu -o ./out
 ```
 
-### CLI options
+### Tuỳ chọn CLI
 
-| Flag | Meaning |
+| Cờ | Ý nghĩa |
 |----|---------|
-| `-o, --out <dir>` | Output folder (default `./out`) |
+| `-o, --out <dir>` | Thư mục đầu ra (mặc định `./out`) |
 | `--provider <p>` | `local` \| `openai` \| `anthropic` \| `gemini` \| `none` |
-| `--model <id>` | Model id (e.g. `qwen3:8b`, `claude-opus-4-8`, `gpt-4o-mini`, `gemini-2.0-flash`) |
-| `--base-url <url>` | Local endpoint (default `http://localhost:11434/v1`) |
-| `--no-ai` | Skip AI, heuristics only |
-| `--ocr` / `--no-ocr` | Enable/disable OCR for scanned PDFs (default on) |
-| `--overwrite` / `--no-overwrite` | Overwrite or skip existing files (default overwrite) |
-| `--no-recursive` | Don't recurse into subfolders |
-| `--chunks` | Emit a `.chunks.json` sidecar |
-| `--no-index` | Convert only, no Graph-RAG indexing |
-| `--no-graph` | Build the vector index, skip LLM entity/relation extraction |
-| `--db <path>` | SQLite file for Graph-RAG (default `<out>/rag.db`) |
-| `--top-k <n>` | Number of chunks retrieved on `ask` (default 12) |
-| `-v, --verbose` | Debug logging |
+| `--model <id>` | Model id (vd `qwen3:8b`, `claude-opus-4-8`, `gpt-4o-mini`, `gemini-2.0-flash`) |
+| `--base-url <url>` | Endpoint local (mặc định `http://localhost:11434/v1`) |
+| `--no-ai` | Bỏ AI, chỉ heuristic |
+| `--ocr` / `--no-ocr` | Bật/tắt OCR cho PDF scan (mặc định bật) |
+| `--overwrite` / `--no-overwrite` | Ghi đè hay bỏ qua file đã có (mặc định ghi đè) |
+| `--no-recursive` | Không đệ quy thư mục con |
+| `--chunks` | Xuất sidecar `.chunks.json` |
+| `--no-index` | Chỉ chuyển đổi, không lập chỉ mục Graph-RAG |
+| `--no-graph` | Lập chỉ mục vector, bỏ trích thực thể/quan hệ bằng LLM |
+| `--db <path>` | File SQLite cho Graph-RAG (mặc định `<out>/rag.db`) |
+| `--top-k <n>` | Số chunk truy hồi khi `ask` (mặc định 12) |
+| `-v, --verbose` | Log debug |
 
-## 4. Configuration (`appsettings.json`)
+## 4. Cấu hình (`appsettings.json`)
 
-Located in `src/Bind.Ingestion.Cli/appsettings.json`. Example switching to Claude:
+Nằm trong `src/Bind.Ingestion.Cli/appsettings.json`. Ví dụ đổi sang Claude:
 
 ```json
 {
@@ -132,29 +125,29 @@ Located in `src/Bind.Ingestion.Cli/appsettings.json`. Example switching to Claud
 }
 ```
 
-> **Choose a model based on your machine (Apple M2 Pro, 16GB unified):**
-> - `qwen3:8b` (Q4 ~5GB) — **recommended**, a good balance of quality/RAM.
-> - `qwen3:14b` (~9GB) — works but is tight on RAM; close other apps.
-> - `qwen3:4b` — light, fast, for weaker machines or when speed matters most.
+> **Chọn model theo máy (Apple M2 Pro, 16GB unified):**
+> - `qwen3:8b` (Q4 ~5GB) — **khuyến nghị**, cân bằng chất lượng/RAM.
+> - `qwen3:14b` (~9GB) — chạy được nhưng sát RAM, nên tắt bớt app khác.
+> - `qwen3:4b` — nhẹ, nhanh, cho máy yếu hoặc khi ưu tiên tốc độ.
 >
-> **Cloud (cheap metadata, high volume):** Anthropic defaults to `claude-opus-4-8`; if you need something **cheaper** for
-> thousands of documents, change `Model` to `claude-haiku-4-5-20251001`.
+> **Cloud (metadata rẻ, khối lượng lớn):** Anthropic mặc định `claude-opus-4-8`; nếu cần **rẻ hơn** cho
+> hàng nghìn tài liệu, đổi `Model` sang `claude-haiku-4-5-20251001`.
 
-API keys are read from environment variables when not set in the config: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`.
+API key đọc từ biến môi trường khi không đặt trong config: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`.
 
-## 5. Output format
+## 5. Định dạng đầu ra
 
-Each source file → one `<slug>.md`:
+Mỗi file nguồn → một `<slug>.md`:
 
 ```markdown
 ---
-title: Factory steel structure
-summary: Document describing the main steel structural system…
+title: Kết cấu thép nhà xưởng
+summary: Tài liệu mô tả hệ kết cấu thép chính…
 document_type: report
 language: vi
-tags: [structure, steel, factory-building]
-keywords: [H-beam, bolt, load]
-entities: [WOHHUP, John Doe]
+tags: [kết-cấu, thép, nhà-xưởng]
+keywords: [dầm H, bu lông, tải trọng]
+entities: [WOHHUP, Nguyễn Văn A]
 source_file: ket-cau.pdf
 source_sha256: b5cbd1…
 page_count: 12
@@ -163,80 +156,55 @@ ingested_at: 2026-07-01T05:35:35Z
 metadata_model: local:qwen3:8b
 ---
 
-# Document content in Markdown…
+# Nội dung tài liệu ở dạng Markdown…
 ```
 
-Embedded images are saved to `<slug>_assets/` and referenced with `![](…)`. With `--chunks`, you also get `<slug>.chunks.json`.
+Ảnh nhúng được lưu vào `<slug>_assets/` và tham chiếu bằng `![](…)`. Với `--chunks`, có thêm `<slug>.chunks.json`.
 
-## 6. Architecture
+## 6. Kiến trúc
 
 ```
-src/Bind.Ingestion/            # core ingestion library (cross-platform)
+src/Bind.Ingestion/            # thư viện lõi ingestion (cross-platform)
   Abstractions/                # IDocumentExtractor, IChatModel, IOcrEngine, IMetadataEnricher
-  Extraction/                  # DoclingExtractor(CLI→PdfPig fallback) · PdfExtractor(PdfPig) · Pandoc · Xlsx · PlainText · DoclingOptions
-  Ocr/                         # TesseractCliOcrEngine (optional)
-  Ai/                          # local(OpenAI-compat) · Anthropic(SDK) · Gemini + ChatModelFactory
+  Extraction/                  # MarkerPdfExtractor(HTTP→Python) · PdfExtractor(PdfPig, fallback) · Pandoc · Xlsx · PlainText
+  Ocr/                         # TesseractCliOcrEngine (tuỳ chọn)
+  Ai/                          # local(OpenAI-compat) · Anthropic(SDK) · Gemini + ChatModelFactory · MarkerOptions
   Metadata/                    # HeuristicMetadataEnricher + AiMetadataEnricher
   Markdown/                    # MarkdownRenderer + FrontmatterWriter(YamlDotNet)
   Chunking/                    # MarkdownChunker
-  Pipeline/                    # IngestionPipeline (orchestrates conversion)
-src/Bind.Rag/                  # Graph-RAG brain (refs Bind.Ingestion)
+  Pipeline/                    # IngestionPipeline (điều phối chuyển đổi)
+src/Bind.Rag/                  # bộ não Graph-RAG (ref Bind.Ingestion)
   Embeddings/                  # IEmbeddingModel + OpenAiCompatibleEmbeddingModel (Ollama bge-m3)
   Store/                       # RagStore (SQLite + sqlite-vec, fallback cosine C#)
   Indexing/                    # GraphExtractor (LLM triple) + GraphRagIndexer
   Query/                       # GraphRagRetriever + AnswerService
   RagService.cs                # facade: index + ask + stats + reset
-src/Bind.Ingestion.Cli/        # CLI: ingest (bind-ingest) + ask (bind-ingest ask)
+src/Bind.Ingestion.Cli/        # CLI: nạp (bind-ingest) + hỏi (bind-ingest ask)
 src/Bind.Ingestion.Desktop/    # Photino + Kestrel API (/api/convert, /api/rag/*) + React (web/)
-tests/Bind.Ingestion.Tests/    # xUnit (ingestion + RAG store/extractor/docling)
+services/marker-pdf/           # service Python (FastAPI + marker-pdf, GPU) cho PDF→Markdown
+tests/Bind.Ingestion.Tests/    # xUnit (ingestion + RAG store/extractor/marker)
 ```
 
-- **Ingest:** extract → heuristic metadata → save images & rewrite → render Markdown → AI metadata → write `.md` → **chunk → extract entities/relations → embed → store in SQLite**.
-- **Ask:** embed the question → vector search chunks + entities → 1–2 hop graph expansion → gather context → LLM answers **with `[n]` citations**.
+- **Nạp:** extract → heuristic metadata → lưu ảnh & rewrite → render Markdown → AI metadata → ghi `.md` → **chunk → trích thực thể/quan hệ → embed → lưu SQLite**.
+- **Hỏi:** embed câu hỏi → vector search chunks + entities → mở rộng đồ thị 1–2 hop → gom ngữ cảnh → LLM trả lời **kèm trích dẫn `[n]`**.
 
-## 7. Embed the LLM directly with LLamaSharp (for the Windows build)
+## 7. Nhúng LLM trực tiếp bằng LLamaSharp (cho bản Windows)
 
-By default the pipeline uses an OpenAI-compatible endpoint (Ollama) because on Mac it runs Metal automatically, is stable, and makes swapping models easy.
-To **embed a GGUF directly into the process** (matching the WOHHUP stack: LLamaSharp + Vulkan on Windows / Metal on Mac),
-just add a new `IChatModel` implementation and register it in `ChatModelFactory` — the rest of the pipeline
-is unchanged:
+Mặc định pipeline dùng endpoint OpenAI-compatible (Ollama) vì trên Mac nó tự chạy Metal, ổn định và dễ đổi model.
+Để **nhúng thẳng GGUF vào tiến trình** (đúng stack WOHHUP: LLamaSharp + Vulkan trên Windows / Metal trên Mac),
+chỉ cần thêm một lớp hiện thực `IChatModel` mới rồi đăng ký trong `ChatModelFactory` — phần còn lại của pipeline
+không đổi:
 
 ```csharp
-// dotnet add package LLamaSharp ; and backend: LLamaSharp.Backend.Vulkan (Windows) or .Metal (macOS)
-public sealed class LlamaSharpChatModel : IChatModel { /* load GGUF, StatelessExecutor, generate text */ }
+// dotnet add package LLamaSharp ; và backend: LLamaSharp.Backend.Vulkan (Windows) hoặc .Metal (macOS)
+public sealed class LlamaSharpChatModel : IChatModel { /* nạp GGUF, StatelessExecutor, sinh text */ }
 ```
 
-## 8. Package & distribute the desktop app (auto-update)
-
-The desktop app ships as a **self-contained macOS build** (no .NET needed by the user) and updates itself via
-**[Velopack](https://velopack.io) + GitHub Releases**. In-app update is wired in
-[Updater.cs](src/Bind.Ingestion.Desktop/Updater.cs) (button **"Cập nhật"** in the app header, endpoints
-`/api/update/check` and `/api/update/apply`); it is a no-op during `dotnet run`.
-
-**Automatic (recommended)** — push a version tag; GitHub Actions builds, packages and publishes the release:
-```bash
-git tag v1.0.1 && git push origin v1.0.1     # triggers .github/workflows/release.yml (macos-14 runner)
-```
-
-**Manual** (on a Mac):
-```bash
-bash scripts/publish.sh                          # -> publish/osx-arm64 (builds web + self-contained .NET)
-GITHUB_TOKEN=ghp_xxx bash scripts/package-release.sh 1.0.1   # vpk pack + upload GitHub Release
-```
-
-How updates reach users: they install once from **GitHub Releases** (`.dmg`). Every later `v*` tag publishes a new
-release; the installed app sees it (`CheckForUpdatesAsync`), downloads a **delta**, and relaunches — no manual re-download.
-
-> **macOS signing:** builds are unsigned, so Gatekeeper warns on first launch (right-click → *Open*, or
-> `xattr -cr /Applications/BIND.app`). For public distribution, add an Apple **Developer ID** and pass
-> `--signAppIdentity` / `--notaryProfile` to `vpk pack` (see `scripts/package-release.sh`).
-> Windows/Intel builds: publish with `RID=win-x64` / `RID=osx-x64` on a matching runner (no cross-build).
-
-## Notes
-- Legacy binary formats **`.doc` / `.xls`** aren't supported directly — save them as `.docx` / `.xlsx`.
-- OCR currently runs on the embedded images of a PDF page; for higher-quality full-page OCR of scanned pages, install `poppler`
-  (rasterization) — coming in a later release.
-- **sqlite-vec**: if a native binary (`vec0.{dylib,dll,so}`) sits next to the app or is pointed to via `Rag:SqliteVecPath`/`SQLITE_VEC_PATH`, vector search runs inside SQLite; otherwise it falls back to brute-force cosine in C# (fast enough for desktop scale).
-- **Changing the embeddings model**: bge-m3 = **1024 dimensions**. If you switch to `nomic-embed-text` (768) you must update `Rag:Embeddings:Dimensions` and **re-ingest** the store (`bind-ingest ask`/UI → “Clear index” then re-ingest).
-- **Cost**: entity/relation extraction calls the LLM for every chunk. For a large corpus use a local model (qwen) or `claude-haiku-4-5-20251001`; or `--no-graph` for vectors only.
-- Reranker / Florence-2 (image captioning) are the next upgrade directions, not in this release.
+## Ghi chú
+- Định dạng nhị phân cũ **`.doc` / `.xls`** không hỗ trợ trực tiếp — hãy lưu lại thành `.docx` / `.xlsx`.
+- OCR hiện chạy trên ảnh nhúng của trang PDF; để OCR trang scan toàn ảnh chất lượng cao hơn, cài `poppler`
+  (raster hoá) — sẽ bổ sung ở bản sau.
+- **sqlite-vec**: nếu có binary native (`vec0.{dylib,dll,so}`) đặt cạnh app hoặc trỏ qua `Rag:SqliteVecPath`/`SQLITE_VEC_PATH`, vector search chạy trong SQLite; nếu không, tự dùng cosine brute-force trong C# (đủ nhanh cho quy mô desktop).
+- **Đổi model embeddings**: bge-m3 = **1024 chiều**. Nếu đổi sang `nomic-embed-text` (768) phải sửa `Rag:Embeddings:Dimensions` và **nạp lại** store (`bind-ingest ask`/UI → “Xoá chỉ mục” rồi nạp lại).
+- **Chi phí**: trích thực thể/quan hệ gọi LLM mỗi chunk. Corpus lớn nên dùng model local (qwen) hoặc `claude-haiku-4-5-20251001`; hoặc `--no-graph` để chỉ vector.
+- Reranker / Florence-2 (caption ảnh) là hướng nâng cấp tiếp theo, chưa nằm trong bản này.

@@ -7,12 +7,6 @@ public sealed class IngestionOptions
 {
     public string OutputDirectory { get; set; } = "out";
 
-    /// <summary>
-    /// Keep the source file's original base name for the output .md (and its assets folder) instead of
-    /// slugifying it. Collisions are still de-duplicated with a short hash suffix.
-    /// </summary>
-    public bool PreserveOriginalFileName { get; set; } = false;
-
     /// <summary>Recurse into sub-directories when the input is a folder.</summary>
     public bool Recursive { get; set; } = true;
 

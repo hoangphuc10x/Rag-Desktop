@@ -1,11 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { marked } from 'marked'
 import {
-  getStatus, reveal, uploadFiles, ragAsk, ragStats, ragReset, checkUpdate, applyUpdate,
-  getOllama, saveSetup, pullModel, listDocs, docOutline, summarize, findSources,
+  getStatus, reveal, uploadFiles, ragAsk, ragStats, ragReset, listDocs, docOutline, summarize, findSources,
   type ConvertOptions, type FileResult, type Status, type RagAnswer, type RagStats,
-  type OllamaStatus, type SetupConfig, type DocInfo, type HeadingNode, type SummaryResult,
-  type WebSourceResult,
+  type DocInfo, type HeadingNode, type SummaryResult, type WebSourceResult,
 } from './api'
 
 export default function App() {
@@ -22,9 +20,6 @@ export default function App() {
   const [selected, setSelected] = useState(0)
   const [rawView, setRawView] = useState(false)
   const [dragOver, setDragOver] = useState(false)
-  const [updateMsg, setUpdateMsg] = useState<string | null>(null)
-  const [updating, setUpdating] = useState(false)
-  const [showSetup, setShowSetup] = useState(false)
 
   const fileInput = useRef<HTMLInputElement>(null)
   const dirInput = useRef<HTMLInputElement>(null)
@@ -34,7 +29,6 @@ export default function App() {
       setStatus(s)
       setOutputDir(s.defaultOutputDir)
       setOpts((o) => ({ ...o, provider: s.provider, model: s.model }))
-      if (!s.configured) setShowSetup(true) // first run → show onboarding
     }).catch((e) => setError(String(e)))
   }, [])
 
@@ -58,62 +52,26 @@ export default function App() {
       .finally(() => setBusy(false))
   }
 
-  async function onUpdate() {
-    setUpdating(true); setUpdateMsg(null)
-    try {
-      const s = await checkUpdate()
-      if (s.error) { setUpdateMsg('Lỗi kiểm tra: ' + s.error); return }
-      if (!s.installed) { setUpdateMsg('Đang chạy bản dev/portable — cập nhật chỉ hoạt động ở bản cài đặt.'); return }
-      if (!s.newVersion) { setUpdateMsg(`Đã mới nhất (${s.currentVersion ?? '?'}).`); return }
-      if (!window.confirm(`Có bản mới ${s.newVersion} (hiện tại ${s.currentVersion ?? '?'}). Tải và khởi động lại?`)) return
-      setUpdateMsg(`Đang tải ${s.newVersion}…`)
-      await applyUpdate() // app relaunches on success; this may not resolve
-    } catch (e) {
-      setUpdateMsg('Lỗi cập nhật: ' + (e instanceof Error ? e.message : String(e)))
-    } finally {
-      setUpdating(false)
-    }
-  }
-
   const current = results[selected]
   const okCount = results.filter((r) => r.success).length
   const failCount = results.filter((r) => !r.success && !r.skipped).length
-
-  if (showSetup) return <SetupView currentMode={status?.mode} onClose={() => setShowSetup(false)} />
 
   return (
     <div className="app">
       <header className="topbar">
         <div className="brand"><span className="logo">◆</span> BIND<span className="dim"> · Graph-RAG</span></div>
         <div className="tabs">
-          <button className={'tab' + (tab === 'ingest' ? ' active' : '')} onClick={() => setTab('ingest')}>Ingest</button>
-          <button className={'tab' + (tab === 'ask' ? ' active' : '')} onClick={() => setTab('ask')}>Ask</button>
+          <button className={'tab' + (tab === 'ingest' ? ' active' : '')} onClick={() => setTab('ingest')}>Nạp tài liệu</button>
+          <button className={'tab' + (tab === 'ask' ? ' active' : '')} onClick={() => setTab('ask')}>Hỏi–đáp</button>
           <button className={'tab' + (tab === 'summarize' ? ' active' : '')} onClick={() => setTab('summarize')}>Tóm tắt</button>
         </div>
-        <div className="badges" role="status" aria-label="Trạng thái công cụ">
-          <Badge label="Docling" ok={status ? status.docling : undefined}
-            title={status?.docling
-              ? 'Docling: chuyển PDF → Markdown chất lượng cao — đang bật.'
-              : 'Docling: chuyển PDF → Markdown chất lượng cao. Chưa cài → tạm dùng PdfPig. Cài: pipx install docling'} />
-          <Badge label="Pandoc" ok={status?.pandoc}
-            title={status?.pandoc
-              ? 'Pandoc: chuyển Word/RTF/ODT/EPUB/HTML → Markdown — đã cài.'
-              : 'Pandoc: chuyển Word/RTF/ODT/EPUB/HTML → Markdown. Chưa cài → các định dạng này bị bỏ qua. Cài: brew install pandoc'} />
-          <Badge label={`OCR${status ? ' · ' + status.ocrLanguages : ''}`} ok={status?.tesseract}
-            title={status?.tesseract
-              ? `OCR (Tesseract, ngôn ngữ ${status.ocrLanguages}): nhận dạng chữ trong PDF scan — đã cài.`
-              : 'OCR (Tesseract): nhận dạng chữ trong PDF scan. Chưa cài → không đọc được PDF scan. Cài: brew install tesseract tesseract-lang'} />
-          <Badge label={`Embed${status ? ' · ' + status.embeddingsModel : ''}`} ok={status?.embeddingsAvailable}
-            title={status?.embeddingsAvailable
-              ? `Embeddings (${status.embeddingsModel}): tạo vector để tìm kiếm & hỏi-đáp — sẵn sàng.`
-              : 'Embeddings: tạo vector để tìm kiếm & hỏi-đáp. Chưa sẵn sàng → cần Ollama (Local) hoặc key (Cloud) trong Cài đặt.'} />
-          <button className="tab" onClick={() => setShowSetup(true)}>Cài đặt</button>
-          <button className="tab" onClick={onUpdate} disabled={updating} title={updateMsg ?? 'Kiểm tra bản cập nhật'}>
-            {updating ? 'Đang cập nhật…' : 'Cập nhật'}
-          </button>
+        <div className="badges">
+          <Badge label="Marker" ok={status ? status.marker : undefined} />
+          <Badge label="Pandoc" ok={status?.pandoc} />
+          <Badge label={`OCR${status ? ' · ' + status.ocrLanguages : ''}`} ok={status?.tesseract} />
+          <Badge label={`Embed${status ? ' · ' + status.embeddingsModel : ''}`} ok={status?.embeddingsAvailable} />
         </div>
       </header>
-      {updateMsg && <div className="banner">{updateMsg}</div>}
 
       {tab === 'ingest' ? (
         <div className="body">
@@ -126,8 +84,8 @@ export default function App() {
               onClick={() => fileInput.current?.click()}
             >
               <div className="dz-icon">⬆</div>
-              <div className="dz-title">Drag &amp; drop documents here</div>
-              <div className="dim">PDF · Word · Excel · CSV · HTML · TXT — multiple files at once</div>
+              <div className="dz-title">Kéo–thả tài liệu vào đây</div>
+              <div className="dim">PDF · Word · Excel · CSV · HTML · TXT — nhiều tệp cùng lúc</div>
               <input ref={fileInput} type="file" multiple hidden
                      onChange={(e) => { upload(e.target.files); e.currentTarget.value = '' }} />
               <input ref={dirInput} type="file" hidden
@@ -136,27 +94,27 @@ export default function App() {
 
             <div className="pickrow">
               <button className="primary" disabled={busy} onClick={() => fileInput.current?.click()}>
-                {busy ? 'Processing…' : 'Choose files'}
+                {busy ? 'Đang xử lý…' : 'Chọn tệp'}
               </button>
             </div>
 
             <label className="field small">
-              <span>Save output to</span>
+              <span>Lưu kết quả vào</span>
               <input value={outputDir} onChange={(e) => setOutputDir(e.target.value)} spellCheck={false} />
             </label>
 
             <div className="options">
-              <Toggle label="Generate metadata with AI" checked={opts.ai} onChange={(v) => setOpts({ ...opts, ai: v })} />
-              <Toggle label="OCR for scanned PDFs" checked={opts.ocr} onChange={(v) => setOpts({ ...opts, ocr: v })} />
-              <Toggle label="Index into Graph-RAG" checked={opts.index} onChange={(v) => setOpts({ ...opts, index: v })} />
-              <Toggle label="Also export .chunks.json" checked={opts.chunks} onChange={(v) => setOpts({ ...opts, chunks: v })} />
+              <Toggle label="Sinh metadata bằng AI" checked={opts.ai} onChange={(v) => setOpts({ ...opts, ai: v })} />
+              <Toggle label="OCR cho PDF scan" checked={opts.ocr} onChange={(v) => setOpts({ ...opts, ocr: v })} />
+              <Toggle label="Lập chỉ mục Graph-RAG" checked={opts.index} onChange={(v) => setOpts({ ...opts, index: v })} />
+              <Toggle label="Xuất kèm .chunks.json" checked={opts.chunks} onChange={(v) => setOpts({ ...opts, chunks: v })} />
 
               <label className="field small">
-                <span>AI model (local)</span>
+                <span>Mô hình AI (local)</span>
                 <select value={opts.model}
                         onChange={(e) => setOpts({ ...opts, provider: 'local', model: e.target.value })}>
-                  <option value="qwen2.5:3b">Qwen 2.5 3B — light, fast</option>
-                  <option value="qwen3.5:9b">Qwen 3.5 9B — high quality</option>
+                  <option value="qwen2.5:3b">Qwen 2.5 3B — nhẹ, nhanh</option>
+                  <option value="qwen3.5:9b">Qwen 3.5 9B — chất lượng cao</option>
                 </select>
               </label>
             </div>
@@ -164,10 +122,10 @@ export default function App() {
             {results.length > 0 && (
               <div className="summary">
                 <span>
-                  {okCount} converted · {failCount} failed
-                  {indexInfo && <><br />{indexInfo.chunks} chunks · {indexInfo.entities} entities · {indexInfo.relations} relations</>}
+                  {okCount} chuyển · {failCount} lỗi
+                  {indexInfo && <><br />{indexInfo.chunks} chunk · {indexInfo.entities} thực thể · {indexInfo.relations} quan hệ</>}
                 </span>
-                <button className="link" onClick={() => reveal(outputDir)}>Open output folder</button>
+                <button className="link" onClick={() => reveal(outputDir)}>Mở thư mục xuất</button>
               </div>
             )}
           </aside>
@@ -188,133 +146,22 @@ export default function App() {
                 </button>
               ))}
               {results.length === 0 && !busy && (
-                <div className="empty">No results yet. Drag &amp; drop or choose files to start.</div>
+                <div className="empty">Chưa có kết quả. Kéo–thả hoặc chọn tệp để bắt đầu.</div>
               )}
-              {busy && <div className="empty">Converting &amp; indexing…</div>}
+              {busy && <div className="empty">Đang chuyển đổi &amp; lập chỉ mục…</div>}
             </div>
           </section>
 
           <main className="viewer">
             {current ? <Viewer result={current} raw={rawView} onToggle={() => setRawView(!rawView)} /> :
-              <div className="placeholder">Select a file in the middle to view its Markdown &amp; metadata.</div>}
+              <div className="placeholder">Chọn một tệp ở giữa để xem Markdown &amp; metadata.</div>}
           </main>
         </div>
       ) : tab === 'ask' ? (
         <AskView />
       ) : (
-        <SummarizeView mode={status?.mode} />
+        <SummarizeView provider={status?.provider} />
       )}
-    </div>
-  )
-}
-
-function SetupView({ currentMode, onClose }: { currentMode?: string; onClose: () => void }) {
-  const [mode, setMode] = useState<'local' | 'cloud'>(currentMode === 'cloud' ? 'cloud' : 'local')
-  const [ollama, setOllama] = useState<OllamaStatus | null>(null)
-  const [pulling, setPulling] = useState<string | null>(null)
-  const [pct, setPct] = useState(0)
-  const [apiKey, setApiKey] = useState('')
-  const [model, setModel] = useState('gemini-2.0-flash')
-  const [saving, setSaving] = useState(false)
-  const [savedMsg, setSavedMsg] = useState<string | null>(null)
-  const [err, setErr] = useState<string | null>(null)
-
-  const refreshOllama = () => getOllama().then(setOllama).catch(() => setOllama(null))
-  useEffect(() => { refreshOllama() }, [])
-
-  function pull(m: string) {
-    setErr(null); setPulling(m); setPct(0)
-    pullModel(m,
-      (p) => { if (p.total) setPct(Math.round(((p.completed ?? 0) / p.total) * 100)) },
-      () => { setPulling(null); setPct(100); refreshOllama() },
-      (msg) => { setPulling(null); setErr(msg) },
-    )
-  }
-
-  function save() {
-    setErr(null); setSaving(true); setSavedMsg(null)
-    const cfg: SetupConfig = mode === 'cloud'
-      ? { mode, provider: 'gemini', model: model.trim(), apiKey: apiKey.trim() }
-      : { mode, provider: 'local', model: 'qwen2.5:3b' }
-    saveSetup(cfg)
-      .then((r) => setSavedMsg(
-        'Đã lưu cấu hình.'
-        + (r.storeReset ? ' Chỉ mục cũ đã được xoá (cần nạp lại tài liệu).' : '')
-        + ' Hãy khởi động lại app để áp dụng.'))
-      .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
-      .finally(() => setSaving(false))
-  }
-
-  const canSave = mode === 'local' || apiKey.trim().length > 0
-
-  return (
-    <div className="setup">
-      <div className="setup-card">
-        <div className="brand"><span className="logo">◆</span> BIND — Cài đặt</div>
-        <p className="dim">Chọn nguồn AI để hỏi-đáp với tài liệu. Có thể đổi lại bất cứ lúc nào từ nút “Cài đặt”.</p>
-
-        <div className="tabs" style={{ margin: '12px 0' }}>
-          <button className={'tab' + (mode === 'local' ? ' active' : '')} onClick={() => setMode('local')}>Local · miễn phí, offline</button>
-          <button className={'tab' + (mode === 'cloud' ? ' active' : '')} onClick={() => setMode('cloud')}>Cloud · Gemini miễn phí</button>
-        </div>
-
-        {mode === 'local' ? (
-          <div className="panel">
-            <div className="badges" style={{ marginBottom: 8 }}>
-              <Badge label="Ollama" ok={ollama?.installed} />
-              <Badge label="Server" ok={ollama?.serverUp} />
-            </div>
-            {!ollama?.installed && (
-              <div className="alert note">
-                Chưa có Ollama. Tải tại{' '}
-                <a className="link" href="https://ollama.com/download" target="_blank" rel="noreferrer">ollama.com/download</a>,
-                cài xong mở lại màn hình này.
-              </div>
-            )}
-            {ollama?.installed && !ollama.serverUp && (
-              <div className="alert note">Ollama đã cài nhưng chưa chạy — mở app Ollama (hoặc chạy <code>ollama serve</code>).</div>
-            )}
-            {ollama?.serverUp && (
-              <>
-                <p className="dim">Cần 2 model (tải một lần, ~2.9&nbsp;GB):</p>
-                {ollama.needed.map((m) => {
-                  const have = !ollama.missing.includes(m)
-                  return (
-                    <div key={m} className="field small" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                      <span style={{ minWidth: 120 }}>{m}</span>
-                      {have ? <Badge label="đã có" ok />
-                        : pulling === m ? <span className="dim">Đang tải… {pct}%</span>
-                        : <button className="link" onClick={() => pull(m)} disabled={!!pulling}>Tải</button>}
-                    </div>
-                  )
-                })}
-              </>
-            )}
-          </div>
-        ) : (
-          <div className="panel">
-            <p className="dim">
-              Dùng Gemini (gói miễn phí) — không cần tải model. Lấy API key miễn phí tại{' '}
-              <a className="link" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">aistudio.google.com/apikey</a>.
-            </p>
-            <label className="field small"><span>API key</span>
-              <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="AIza…" />
-            </label>
-            <label className="field small"><span>Model chat</span>
-              <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="gemini-2.0-flash" />
-            </label>
-            <p className="dim">Embeddings dùng <code>text-embedding-004</code> (cũng miễn phí).</p>
-          </div>
-        )}
-
-        {err && <div className="alert err">{err}</div>}
-        {savedMsg && <div className="alert note">{savedMsg}</div>}
-
-        <div className="tabs" style={{ marginTop: 12, gap: 8 }}>
-          <button className="primary" onClick={save} disabled={!canSave || saving}>{saving ? 'Đang lưu…' : 'Lưu'}</button>
-          <button className="primary" onClick={onClose}>Đóng</button>
-        </div>
-      </div>
     </div>
   )
 }
@@ -341,13 +188,13 @@ function AskView() {
   }
 
   function doReset() {
-    if (!window.confirm('Delete the entire Graph-RAG index? (exported Markdown files are kept)')) return
+    if (!window.confirm('Xoá toàn bộ chỉ mục Graph-RAG? (không xoá file Markdown đã xuất)')) return
     ragReset().then((s) => { setStats(s); setTurns([]) }).catch((e) => setErr(String(e)))
   }
 
   const emptyMsg = stats && stats.chunks === 0
-    ? 'Knowledge base is empty — ingest documents in the “Ingest” tab first.'
-    : 'Ask questions about the ingested documents. Answers include source citations.'
+    ? 'Kho tri thức trống — hãy nạp tài liệu ở tab “Nạp tài liệu” trước.'
+    : 'Đặt câu hỏi về các tài liệu đã nạp. Câu trả lời sẽ kèm trích dẫn nguồn.'
 
   return (
     <div className="askview">
@@ -355,36 +202,36 @@ function AskView() {
         <div className="chat" ref={scroller}>
           {turns.length === 0 && !busy && <div className="empty">{emptyMsg}</div>}
           {turns.map((t, i) => <Turn key={i} q={t.q} a={t.a} />)}
-          {busy && <div className="empty">Querying the graph &amp; synthesizing…</div>}
+          {busy && <div className="empty">Đang truy vấn đồ thị &amp; tổng hợp…</div>}
         </div>
         {err && <div className="alert err">{err}</div>}
         <div className="askbar">
-          <textarea value={q} placeholder="Ask in English or Vietnamese…  (⌘/Ctrl + Enter to send)" rows={2}
+          <textarea value={q} placeholder="Hỏi bằng tiếng Việt hoặc tiếng Anh…  (⌘/Ctrl + Enter để gửi)" rows={2}
                     onChange={(e) => setQ(e.target.value)}
                     onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit() } }} />
-          <button className="primary" disabled={busy} onClick={submit}>Ask →</button>
+          <button className="primary" disabled={busy} onClick={submit}>Hỏi →</button>
         </div>
       </div>
       <aside className="askside">
-        <div className="field small"><span>Knowledge base</span></div>
+        <div className="field small"><span>Kho tri thức</span></div>
         {stats && (
           <>
             <div className="statgrid">
-              <Stat k="Documents" v={stats.documents} />
-              <Stat k="Chunks" v={stats.chunks} />
-              <Stat k="Entities" v={stats.entities} />
-              <Stat k="Relations" v={stats.relations} />
+              <Stat k="Tài liệu" v={stats.documents} />
+              <Stat k="Chunk" v={stats.chunks} />
+              <Stat k="Thực thể" v={stats.entities} />
+              <Stat k="Quan hệ" v={stats.relations} />
             </div>
             <div className="dim" style={{ fontSize: 11 }}>Vector: {stats.vectorAcceleration ? 'sqlite-vec' : 'cosine (C#)'}</div>
           </>
         )}
-        <button className="link" onClick={doReset}>Clear index</button>
+        <button className="link" onClick={doReset}>Xoá chỉ mục</button>
       </aside>
     </div>
   )
 }
 
-function SummarizeView({ mode }: { mode?: string }) {
+function SummarizeView({ provider }: { provider?: string }) {
   const [docs, setDocs] = useState<DocInfo[]>([])
   const [path, setPath] = useState('')
   const [outline, setOutline] = useState<HeadingNode[]>([])
@@ -393,7 +240,7 @@ function SummarizeView({ mode }: { mode?: string }) {
   const [result, setResult] = useState<SummaryResult | null>(null)
   const [err, setErr] = useState<string | null>(null)
 
-  const isCloud = mode === 'cloud'
+  const isCloud = provider === 'gemini'
 
   useEffect(() => { listDocs().then(setDocs).catch((e) => setErr(String(e))) }, [])
 
@@ -545,17 +392,17 @@ function Turn({ q, a }: { q: string; a: RagAnswer }) {
         <div className="rendered" dangerouslySetInnerHTML={{ __html: html }} />
         {a.citations.length > 0 && (
           <div className="cites">
-            <span className="chips-label">Sources</span>
+            <span className="chips-label">Nguồn</span>
             {a.citations.map((c) => (
               <button key={c.index} className="cite" title={c.snippet}
                       onClick={() => c.sourcePath && reveal(c.sourcePath)}>
-                [{c.index}] {c.docTitle ?? fileName(c.sourcePath ?? '?')}{c.page != null ? `, p.${c.page}` : ''}
+                [{c.index}] {c.docTitle ?? fileName(c.sourcePath ?? '?')}{c.page != null ? `, tr.${c.page}` : ''}
               </button>
             ))}
           </div>
         )}
-        {chips('Entities', a.entities)}
-        {chips('Relations', a.relations)}
+        {chips('Thực thể', a.entities)}
+        {chips('Quan hệ', a.relations)}
       </div>
     </div>
   )
@@ -570,7 +417,7 @@ function Viewer({ result, raw, onToggle }: { result: FileResult; raw: boolean; o
     return <div className="placeholder">
       <h3>{fileName(result.source)}</h3>
       <p className={result.skipped ? 'dim' : 'errtext'}>
-        {result.skipped ? 'Skipped: ' + (result.skipReason ?? '') : 'Error: ' + (result.error ?? '')}
+        {result.skipped ? 'Bỏ qua: ' + (result.skipReason ?? '') : 'Lỗi: ' + (result.error ?? '')}
       </p>
     </div>
   }
@@ -579,23 +426,23 @@ function Viewer({ result, raw, onToggle }: { result: FileResult; raw: boolean; o
     <div className="viewerinner">
       <div className="vhead">
         <h2>{m?.title ?? fileName(result.source)}</h2>
-        <button className="link" onClick={onToggle}>{raw ? 'View rendered' : 'View raw Markdown'}</button>
+        <button className="link" onClick={onToggle}>{raw ? 'Xem đã render' : 'Xem Markdown thô'}</button>
       </div>
 
       {m && (
         <div className="meta">
           {m.summary && <p className="summary-text">{m.summary}</p>}
           <div className="metagrid">
-            <Meta k="Type" v={m.documentType} />
-            <Meta k="Language" v={m.language} />
-            <Meta k="Pages" v={m.pageCount?.toString()} />
-            <Meta k="Words" v={m.wordCount?.toString()} />
-            <Meta k="Author" v={m.author} />
+            <Meta k="Loại" v={m.documentType} />
+            <Meta k="Ngôn ngữ" v={m.language} />
+            <Meta k="Số trang" v={m.pageCount?.toString()} />
+            <Meta k="Số từ" v={m.wordCount?.toString()} />
+            <Meta k="Tác giả" v={m.author} />
             <Meta k="Model" v={m.metadataModel} />
           </div>
           {chips('Tags', m.tags)}
           {chips('Keywords', m.keywords)}
-          {chips('Entities', m.entities)}
+          {chips('Thực thể', m.entities)}
         </div>
       )}
 
@@ -613,12 +460,8 @@ function chips(label: string, items?: string[]) {
 
 const Meta = ({ k, v }: { k: string; v?: string }) => v ? <div className="metacell"><span className="mk">{k}</span><span className="mv">{v}</span></div> : null
 const Stat = ({ k, v }: { k: string; v: number }) => <div className="metacell"><span className="mk">{k}</span><span className="mv">{v}</span></div>
-// Non-interactive status indicator (a coloured dot + label). `title` is the hover tooltip.
-const Badge = ({ label, ok, title }: { label: string; ok?: boolean; title?: string }) => (
-  <span className={'badge ' + (ok === undefined ? 'neutral' : ok ? 'ok' : 'off')} title={title} data-tip={title}>
-    <span className="badge-dot" aria-hidden="true" />{label}
-  </span>
-)
+const Badge = ({ label, ok }: { label: string; ok?: boolean }) =>
+  <span className={'badge ' + (ok === undefined ? 'neutral' : ok ? 'ok' : 'off')}>{label} {ok === undefined ? '' : ok ? '✓' : '✗'}</span>
 const Toggle = ({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) =>
   <label className="toggle"><input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} /><span>{label}</span></label>
 

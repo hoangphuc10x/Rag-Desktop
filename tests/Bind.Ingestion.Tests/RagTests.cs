@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Bind.Ingestion.Abstractions;
@@ -141,9 +143,17 @@ public class RagStoreTests
     }
 }
 
-public class DoclingExtractorTests
+public class MarkerPdfExtractorTests
 {
-    private sealed class FakeFallback : IDocumentExtractor
+    private sealed class StubHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, HttpResponseMessage> _fn;
+        public StubHandler(Func<HttpRequestMessage, HttpResponseMessage> fn) => _fn = fn;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(_fn(request));
+    }
+
+    private sealed class MarkerFallback : IDocumentExtractor
     {
         public bool Called { get; private set; }
         public string[] SupportedExtensions => new[] { ".pdf" };
@@ -156,23 +166,45 @@ public class DoclingExtractorTests
 
     private static string TempPdf()
     {
-        var p = Path.Combine(Path.GetTempPath(), "bind-docling-test-" + Guid.NewGuid().ToString("N")[..8] + ".pdf");
+        var p = Path.Combine(Path.GetTempPath(), "bind-marker-test-" + Guid.NewGuid().ToString("N")[..8] + ".pdf");
         File.WriteAllBytes(p, new byte[] { 0x25, 0x50, 0x44, 0x46 }); // "%PDF"
         return p;
     }
 
-    // A name that will never resolve on PATH, so DoclingAvailable is false and the CLI is never run.
-    private static DoclingOptions MissingCli(bool fallback) =>
-        new() { Executable = "docling-nonexistent-" + Guid.NewGuid().ToString("N")[..8], FallbackToPdfPig = fallback };
-
     [Fact]
-    public async Task Missing_cli_falls_back_when_enabled()
+    public async Task Success_builds_rawmarkdown_and_inline_media()
     {
         var pdf = TempPdf();
         try
         {
-            var fallback = new FakeFallback();
-            var ex = new DoclingExtractor(MissingCli(fallback: true), fallback, NullLogger.Instance);
+            const string json = """
+                {"markdown":"# Title\n\n![](img-1.png)","images":{"img-1.png":"aGVsbG8="},"metadata":{"page_count":3}}
+                """;
+            var http = new HttpClient(new StubHandler(_ =>
+                new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) }));
+            var fallback = new MarkerFallback();
+            var ex = new MarkerPdfExtractor(new MarkerOptions { BaseUrl = "http://localhost:9/" }, fallback, NullLogger.Instance, http);
+
+            var doc = await ex.ExtractAsync(pdf, new IngestionOptions(), CancellationToken.None);
+
+            Assert.False(fallback.Called);
+            Assert.Contains(doc.Blocks, b => b.Kind == BlockKind.RawMarkdown && b.Text.Contains("# Title"));
+            Assert.True(doc.InlineMedia.ContainsKey("img-1.png"));
+            Assert.Equal(3, doc.PageCount);
+        }
+        finally { File.Delete(pdf); }
+    }
+
+    [Fact]
+    public async Task Service_error_falls_back_when_enabled()
+    {
+        var pdf = TempPdf();
+        try
+        {
+            var http = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError)));
+            var fallback = new MarkerFallback();
+            var opts = new MarkerOptions { BaseUrl = "http://localhost:9/", FallbackToPdfPig = true };
+            var ex = new MarkerPdfExtractor(opts, fallback, NullLogger.Instance, http);
 
             var doc = await ex.ExtractAsync(pdf, new IngestionOptions(), CancellationToken.None);
 
@@ -183,22 +215,18 @@ public class DoclingExtractorTests
     }
 
     [Fact]
-    public async Task Missing_cli_throws_when_fallback_disabled()
+    public async Task Service_error_throws_when_fallback_disabled()
     {
         var pdf = TempPdf();
         try
         {
-            var ex = new DoclingExtractor(MissingCli(fallback: false), new FakeFallback(), NullLogger.Instance);
+            var http = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError)));
+            var opts = new MarkerOptions { BaseUrl = "http://localhost:9/", FallbackToPdfPig = false };
+            var ex = new MarkerPdfExtractor(opts, new MarkerFallback(), NullLogger.Instance, http);
 
             await Assert.ThrowsAnyAsync<Exception>(() =>
                 ex.ExtractAsync(pdf, new IngestionOptions(), CancellationToken.None));
         }
         finally { File.Delete(pdf); }
-    }
-
-    [Fact]
-    public void IsInstalled_is_false_for_unknown_executable()
-    {
-        Assert.False(DoclingExtractor.IsInstalled("docling-nonexistent-" + Guid.NewGuid().ToString("N")[..8]));
     }
 }

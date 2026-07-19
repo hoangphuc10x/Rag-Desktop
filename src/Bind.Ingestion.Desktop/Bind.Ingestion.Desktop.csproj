@@ -16,7 +16,6 @@
 
   <ItemGroup>
     <PackageReference Include="Photino.NET" Version="4.0.16" />
-    <PackageReference Include="Velopack" Version="1.2.0" />
   </ItemGroup>
 
   <ItemGroup>

@@ -4,11 +4,6 @@ obj/
 [Oo]ut/
 *.user
 
-# Desktop packaging artifacts (dotnet publish + Velopack)
-/publish/
-/releases/
-/Releases/
-
 # Ingestion output (default folder)
 /out/
 **/out/

@@ -1,8 +1,8 @@
 export interface Status {
   pandoc: boolean
   tesseract: boolean
-  docling: boolean
-  doclingEnabled: boolean
+  marker: boolean
+  markerEnabled: boolean
   provider: string
   model: string
   baseUrl: string
@@ -11,29 +11,6 @@ export interface Status {
   embeddingsModel: string
   embeddingsAvailable: boolean
   ragGraph: boolean
-  configured: boolean
-  mode: string
-}
-
-export interface OllamaStatus {
-  installed: boolean
-  serverUp: boolean
-  models: string[]
-  needed: string[]
-  missing: string[]
-}
-
-export interface SetupConfig {
-  mode: 'local' | 'cloud'
-  provider?: string
-  model?: string
-  apiKey?: string
-}
-
-export interface SaveSetupResult {
-  ok: boolean
-  restartRequired: boolean
-  storeReset: boolean
 }
 
 export interface Metadata {
@@ -142,13 +119,6 @@ export interface WebSourceResult {
   note?: string
 }
 
-export interface UpdateStatus {
-  installed: boolean
-  currentVersion?: string
-  newVersion?: string
-  error?: string
-}
-
 async function asError(r: Response): Promise<never> {
   let msg = `HTTP ${r.status}`
   try { msg = (await r.json()).error ?? msg } catch { /* ignore */ }
@@ -251,54 +221,6 @@ export async function findSources(text: string): Promise<WebSourceResult> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text }),
   })
-  if (!r.ok) return asError(r)
-  return r.json()
-}
-
-export async function getOllama(): Promise<OllamaStatus> {
-  const r = await fetch('/api/setup/ollama')
-  if (!r.ok) return asError(r)
-  return r.json()
-}
-
-export async function saveSetup(cfg: SetupConfig): Promise<SaveSetupResult> {
-  const r = await fetch('/api/setup', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(cfg),
-  })
-  if (!r.ok) return asError(r)
-  return r.json()
-}
-
-// Streams `ollama pull <model>` progress via Server-Sent Events. onProgress gets Ollama's raw
-// status object ({status,total?,completed?}); returns a disposer to abort early.
-export function pullModel(
-  model: string,
-  onProgress: (p: { status?: string; total?: number; completed?: number }) => void,
-  onDone: () => void,
-  onError: (msg: string) => void,
-): () => void {
-  const es = new EventSource(`/api/setup/ollama/pull?model=${encodeURIComponent(model)}`)
-  es.onmessage = (e) => { try { onProgress(JSON.parse(e.data)) } catch { /* ignore */ } }
-  es.addEventListener('done', () => { es.close(); onDone() })
-  es.addEventListener('error', (e) => {
-    es.close()
-    let msg = 'Kết nối tải model thất bại'
-    try { msg = JSON.parse((e as MessageEvent).data).error ?? msg } catch { /* ignore */ }
-    onError(msg)
-  })
-  return () => es.close()
-}
-
-export async function checkUpdate(): Promise<UpdateStatus> {
-  const r = await fetch('/api/update/check')
-  if (!r.ok) return asError(r)
-  return r.json()
-}
-
-export async function applyUpdate(): Promise<UpdateStatus> {
-  const r = await fetch('/api/update/apply', { method: 'POST' })
   if (!r.ok) return asError(r)
   return r.json()
 }

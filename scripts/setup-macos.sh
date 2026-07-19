@@ -1,55 +1,47 @@
 #!/usr/bin/env bash
-# Install dependencies for Bind.Ingestion on macOS (Apple Silicon).
+# Cài đặt các phụ thuộc cho Bind.Ingestion trên macOS (Apple Silicon).
 # Usage: bash scripts/setup-macos.sh
 set -euo pipefail
 
-echo "==> Checking Homebrew"
+echo "==> Kiểm tra Homebrew"
 if ! command -v brew >/dev/null 2>&1; then
-  echo "Homebrew not found. Install it at https://brew.sh then run again." >&2
+  echo "Chưa có Homebrew. Cài tại https://brew.sh rồi chạy lại." >&2
   exit 1
 fi
 
-echo "==> Installing Pandoc (DOCX/RTF/ODT/EPUB/HTML -> Markdown)"
+echo "==> Cài Pandoc (DOCX/RTF/ODT/EPUB/HTML -> Markdown)"
 brew list pandoc >/dev/null 2>&1 || brew install pandoc
 
-echo "==> Installing Tesseract + Vietnamese pack (OCR for scanned PDFs)"
+echo "==> Cài Tesseract + gói tiếng Việt (OCR cho PDF scan)"
 brew list tesseract >/dev/null 2>&1 || brew install tesseract
-brew list tesseract-lang >/dev/null 2>&1 || brew install tesseract-lang   # includes vie, eng
+brew list tesseract-lang >/dev/null 2>&1 || brew install tesseract-lang   # gồm vie, eng
 
-echo "==> (Optional) Poppler — supports rasterizing PDFs for full-page OCR"
+echo "==> (Tuỳ chọn) Poppler — hỗ trợ raster hoá PDF khi cần OCR toàn trang"
 brew list poppler >/dev/null 2>&1 || brew install poppler || true
 
-echo "==> Installing Ollama (run LLMs locally via Metal)"
+echo "==> Cài Ollama (chạy LLM local qua Metal)"
 if ! command -v ollama >/dev/null 2>&1; then
   brew install ollama || brew install --cask ollama
 fi
 
-echo "==> Starting Ollama and pulling the default chat model (Qwen2.5-3B, ~1.9GB — light, personal use)"
-echo "    (bump to qwen2.5:7b / qwen3:8b later for higher quality if you have the RAM)"
-# Start the server in the background if it isn't already running
+echo "==> Khởi động Ollama và tải model cho máy 16GB (Qwen3-8B, ~5GB)"
+echo "    (14B ~9GB cũng chạy được nhưng sát RAM; 4B nhẹ hơn nếu cần)"
+# Chạy server nền nếu chưa chạy
 if ! curl -s http://localhost:11434/api/tags >/dev/null 2>&1; then
-  echo "    -> open another terminal and run: ollama serve"
+  echo "    -> mở một terminal khác và chạy: ollama serve"
 fi
-ollama pull qwen2.5:3b || echo "Skipping pull (run 'ollama pull qwen2.5:3b' later)."
+ollama pull qwen3:8b || echo "Bỏ qua pull (chạy 'ollama pull qwen3:8b' sau)."
 
-echo "==> Pulling the embeddings model for Graph-RAG (bge-m3 ~1.2GB, multilingual / good for Vietnamese)"
-ollama pull bge-m3 || echo "Skipping pull (run 'ollama pull bge-m3' later)."
+echo "==> Tải model embeddings cho Graph-RAG (bge-m3 ~1.2GB, đa ngôn ngữ / tiếng Việt tốt)"
+ollama pull bge-m3 || echo "Bỏ qua pull (chạy 'ollama pull bge-m3' sau)."
 
-echo "==> Installing Docling (high-quality PDF -> Markdown CLI)"
-if ! command -v docling >/dev/null 2>&1; then
-  command -v pipx >/dev/null 2>&1 || brew install pipx || true
-  if command -v pipx >/dev/null 2>&1; then
-    pipx install docling || echo "Skipping docling install (run 'pipx install docling' later)."
-  else
-    pip3 install --user docling || echo "Skipping docling install (run 'pip3 install --user docling' later)."
-  fi
-  echo "    First conversion downloads Docling's layout/OCR models (hundreds of MB)."
-  echo "    If Docling is missing, the pipeline falls back to PdfPig in-process automatically."
-fi
+echo "==> (Tuỳ chọn) Marker PDF service — xử lý PDF chất lượng cao trên GPU (Python 3.10)"
+echo "    Chạy riêng khi cần:  bash scripts/run-marker.sh   (lần đầu tự tạo venv + tải torch/marker)"
+echo "    Cần Python 3.10+. Nếu bỏ qua, pipeline tự fallback về PdfPig in-process."
 
-echo "==> Checking .NET 8 SDK"
+echo "==> Kiểm tra .NET 8 SDK"
 if ! command -v dotnet >/dev/null 2>&1 && [ ! -x "$HOME/.dotnet/dotnet" ]; then
-  echo "No .NET 8 SDK found. Install: curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 8.0"
+  echo "Chưa có .NET 8 SDK. Cài: curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 8.0"
 fi
 
-echo "==> Done. Try: dotnet run --project src/Bind.Ingestion.Cli -- <document-folder> -o out"
+echo "==> Xong. Thử: dotnet run --project src/Bind.Ingestion.Cli -- <thư-mục-tài-liệu> -o out"

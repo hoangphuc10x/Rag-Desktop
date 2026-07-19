@@ -222,17 +222,14 @@ public sealed class IngestionPipeline
 
     private string ResolveSlug(string path)
     {
-        var raw = Path.GetFileNameWithoutExtension(path);
-        var baseName = _options.PreserveOriginalFileName
-            ? (string.IsNullOrWhiteSpace(raw) ? "document" : raw.Trim())
-            : TextUtils.Slugify(raw);
-        var name = baseName;
-        if (!_usedOutputs.Add(name))
+        var baseSlug = TextUtils.Slugify(Path.GetFileNameWithoutExtension(path));
+        var slug = baseSlug;
+        if (!_usedOutputs.Add(slug))
         {
-            name = $"{baseName}-{TextUtils.ShortHash(Path.GetFullPath(path))}";
-            _usedOutputs.Add(name);
+            slug = $"{baseSlug}-{TextUtils.ShortHash(Path.GetFullPath(path))}";
+            _usedOutputs.Add(slug);
         }
-        return name;
+        return slug;
     }
 
     private static string MimeToExt(string? mime) => mime switch
