@@ -10,6 +10,7 @@ using Bind.Ingestion.Markdown;
 using Bind.Ingestion.Models;
 using Bind.Ingestion.Util;
 using Bind.Rag;
+using Bind.Rag.Embeddings;
 using Bind.Rag.Query;
 using Bind.Rag.Store;
 using Photino.NET;
@@ -35,24 +36,43 @@ var app = builder.Build();
 // Base options from appsettings; per-request overrides come from the UI.
 var baseIngestion = app.Configuration.GetSection("Ingestion").Get<IngestionOptions>() ?? new IngestionOptions();
 var baseAi = app.Configuration.GetSection("Ai").Get<AiOptions>() ?? new AiOptions();
-var baseMarker = app.Configuration.GetSection("Marker").Get<MarkerOptions>() ?? new MarkerOptions();
+var baseDocling = app.Configuration.GetSection("Docling").Get<DoclingOptions>() ?? new DoclingOptions();
 var baseRag = app.Configuration.GetSection("Rag").Get<RagOptions>() ?? new RagOptions();
-var defaultOut = DefaultOutputDir();
+// The "docs library" (what /api/docs lists, and Summarize/preview read from) IS the default save
+// location — otherwise a convert/upload using the default "Lưu kết quả vào" path would silently land
+// somewhere DocsLibrary never scans, and the Sources panel would show "chưa có tài liệu nào" forever.
+var docsDir = DocsLibrary.ResolveDocsDir(DefaultOutputDir());
+var defaultOut = docsDir;
 
-// ---- shared Graph-RAG store + query service ----
+// ---- user Settings overlay: the Settings panel persists the user's choice (Local Ollama vs Gemini
+//      free-tier cloud key) outside the read-only bundle; overlay it onto the base options before
+//      building services below.
+var userSettings = SettingsStore.Load();
+if (userSettings is not null)
+    SettingsStore.ApplyTo(userSettings, baseAi, baseRag);
+
+// ---- shared RAG store + query service ----
 var ragLog = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("rag");
 var ragDbPath = string.IsNullOrWhiteSpace(baseRag.DatabasePath)
     ? Path.Combine(defaultOut, "rag.db") : baseRag.DatabasePath!;
 var ragStore = new RagStore(ragDbPath, baseRag.Embeddings.Dimensions, baseRag.SqliteVecPath, ragLog);
 
-// Chat used for answering + (via convert) graph extraction. Health-checked once at startup.
+// Polled by the UI (GET /api/progress) so embedding a chunk batch shows a live % instead of the
+// composer/dropzone just sitting on "Đang xử lý…" until the whole request succeeds or fails.
+var embedProgress = new IngestProgress();
+
+// Chat used for answering. Health-checked once at startup.
 IChatModel askChat = ChatModelFactory.Create(baseAi, ragLog);
 if (askChat.IsAvailable)
 {
     try
     {
         using var probe = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        _ = await askChat.CompleteAsync("Health check.", "Reply: ok", 8, probe.Token);
+        // Blocking (not await): top-level statements have no SynchronizationContext, so an
+        // await here would resume on a ThreadPool thread — and the PhotinoWindow created
+        // later must be created on this same (macOS main) thread, or AppKit crashes with
+        // "setting the main menu on a non-main thread".
+        _ = askChat.CompleteAsync("Health check.", "Reply: ok", 8, probe.Token).GetAwaiter().GetResult();
         ragLog.LogInformation("RAG answering model {Model} reachable.", askChat.Name);
     }
     catch (Exception ex)
@@ -64,25 +84,36 @@ if (askChat.IsAvailable)
 }
 var ragForAsk = RagService.Create(baseRag, askChat, baseAi.MaxTokens, ragStore, ragLog);
 
-// Summarization + web-source lookup reuse the same answering model. Summaries read the structured
-// Markdown in docs/ directly (headings preserved), so they don't depend on the vector index.
+// Summarization reuses the same answering model. Summaries read the structured Markdown in docs/
+// directly (headings preserved), so they don't depend on the vector index.
 var summaryService = new SummaryService(askChat, baseAi.MaxTokens, ragLog);
-var webSourceFinder = new WebSourceFinder(askChat, baseAi.MaxTokens, ragLog);
-var docsDir = DocsLibrary.ResolveDocsDir(defaultOut);
+
+// Web-source lookup needs a grounded (web-search-capable) model — only Gemini supports that today.
+// If the main chat model already IS a grounded Gemini client (Cloud mode), reuse it as-is. Otherwise,
+// when Local mode is chosen for chat/embeddings, a separate Gemini key (UserSettings.GroundingApiKey)
+// can be configured to run Gemini *alongside* Local just for this one feature — so switching to Cloud
+// mode (and giving up the offline/private chat model) isn't required just to get web-grounded sources.
+IChatModel groundingChat = askChat;
+if (askChat is not IGroundedChatModel { IsAvailable: true } && !string.IsNullOrWhiteSpace(userSettings?.GroundingApiKey))
+{
+    groundingChat = new GeminiChatModel(userSettings.GroundingApiKey!, SettingsStore.GeminiChatModelDefault, baseAi.Temperature, baseAi.TimeoutSeconds);
+    ragLog.LogInformation("Web grounding: dedicated Gemini key configured (main chat stays {Model}).", askChat.Name);
+}
+var webSourceFinder = new WebSourceFinder(groundingChat, baseAi.MaxTokens, ragLog);
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
 // ---- API ----
-app.MapGet("/api/status", async () =>
+app.MapGet("/api/status", () =>
 {
-    bool marker = baseMarker.Enabled && await MarkerPdfExtractor.PingAsync(baseMarker.BaseUrl, TimeSpan.FromSeconds(1));
+    bool docling = baseDocling.Enabled && DoclingExtractor.IsInstalled(baseDocling.Executable);
     return Results.Ok(new
     {
         pandoc = ProcessRunner.IsOnPath("pandoc"),
         tesseract = ProcessRunner.IsOnPath("tesseract"),
-        marker,
-        markerEnabled = baseMarker.Enabled,
+        docling,
+        doclingEnabled = baseDocling.Enabled,
         provider = baseAi.Provider,
         model = baseAi.Model,
         baseUrl = baseAi.BaseUrl,
@@ -90,8 +121,88 @@ app.MapGet("/api/status", async () =>
         ocrLanguages = baseIngestion.OcrLanguages,
         embeddingsModel = baseRag.Embeddings.Model,
         embeddingsAvailable = ragForAsk.EmbeddingsAvailable,
-        ragGraph = ragForAsk.GraphEnabled,
+        mode = userSettings?.Mode ?? "local",
     });
+});
+
+// Live progress for the ingest currently running — the UI polls this while an upload/convert request
+// is in flight, since embedding can take a while and would otherwise show nothing until the whole
+// request finishes (see IngestProgress).
+app.MapGet("/api/progress", () =>
+{
+    var (active, stage, done, total) = embedProgress.Snapshot();
+    int pct = total > 0 ? (int)Math.Round(done * 100.0 / total) : 0;
+    return Results.Ok(new { active, stage, done, total, pct });
+});
+
+// ---- Settings: choose Local (Ollama) or Cloud (Gemini free-tier key); persisted outside the bundle.
+// Takes effect after restart — the chat/embedding clients below are built once at startup.
+app.MapGet("/api/setup", () => Results.Ok(new
+{
+    mode = userSettings?.Mode ?? "local",
+    chatModel = userSettings?.Mode == "cloud" ? userSettings.ChatModel : baseAi.Model,
+    hasApiKey = !string.IsNullOrWhiteSpace(userSettings?.ApiKey),
+    hasGroundingKey = !string.IsNullOrWhiteSpace(userSettings?.GroundingApiKey),
+}));
+
+app.MapPost("/api/setup", (SetupRequest r) =>
+{
+    var mode = (r.Mode ?? "local").Trim().ToLowerInvariant();
+    // Blank ApiKey is only an error the first time — once a key is saved, a blank field on a later
+    // save (e.g. just switching the chat model) means "keep the existing key", not "clear it".
+    if (mode == "cloud" && string.IsNullOrWhiteSpace(r.ApiKey) && string.IsNullOrWhiteSpace(userSettings?.ApiKey))
+        return Results.BadRequest(new { error = "Chế độ Cloud cần một API key của Gemini." });
+
+    var prev = userSettings;
+    var next = SettingsStore.FromRequest(mode, r.ChatModel, r.ApiKey, prev);
+
+    // Grounding key is independent of Mode: blank keeps the existing one, ClearGroundingKey removes it.
+    next.GroundingApiKey = r.ClearGroundingKey == true
+        ? null
+        : string.IsNullOrWhiteSpace(r.GroundingApiKey) ? prev?.GroundingApiKey : r.GroundingApiKey!.Trim();
+
+    SettingsStore.Save(next);
+    userSettings = next;
+
+    // A different embedding shape makes existing vectors incompatible — wipe so the next run re-indexes cleanly.
+    bool storeReset = SettingsStore.EmbeddingsDiffer(prev, next);
+    if (storeReset)
+    {
+        try { ragForAsk.Reset(); }
+        catch (Exception ex) { ragLog.LogWarning("Setup store reset failed: {Msg}", ex.Message); }
+    }
+
+    return Results.Ok(new { ok = true, restartRequired = true, storeReset });
+});
+
+// Verifies a Gemini API key actually works before the user saves it — a cheap single completion call.
+// Accepts an explicit key (testing before save) or, when omitted, re-tests whichever key is already
+// saved for "main" (Cloud mode) or "grounding" (the parallel web-source key). Never echoes the key back.
+app.MapPost("/api/setup/test-gemini", async (TestGeminiRequest r, CancellationToken ct) =>
+{
+    var key = !string.IsNullOrWhiteSpace(r.ApiKey) ? r.ApiKey!.Trim()
+        : r.Which == "grounding" ? userSettings?.GroundingApiKey
+        : userSettings?.ApiKey;
+    if (string.IsNullOrWhiteSpace(key))
+        return Results.Ok(new { ok = false, error = "Chưa có API key để kiểm tra." });
+
+    var model = string.IsNullOrWhiteSpace(r.Model) ? SettingsStore.GeminiChatModelDefault : r.Model!.Trim();
+    var candidate = new GeminiChatModel(key, model, 0.2, 20);
+    try
+    {
+        using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        probe.CancelAfter(TimeSpan.FromSeconds(15));
+        await candidate.CompleteAsync("Health check.", "Reply: ok", 8, probe.Token);
+        return Results.Ok(new { ok = true, model = candidate.Name });
+    }
+    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+    {
+        return Results.Ok(new { ok = false, error = "Hết thời gian chờ phản hồi từ Gemini." });
+    }
+    catch (Exception ex)
+    {
+        return Results.Ok(new { ok = false, error = ex.Message });
+    }
 });
 
 app.MapPost("/api/convert", async (ConvertRequest req, ILoggerFactory lf, CancellationToken ct) =>
@@ -101,7 +212,7 @@ app.MapPost("/api/convert", async (ConvertRequest req, ILoggerFactory lf, Cancel
         return Results.BadRequest(new { error = "Đường dẫn không tồn tại: " + req.InputPath });
 
     var outDir = string.IsNullOrWhiteSpace(req.OutputDir) ? defaultOut : req.OutputDir!;
-    var response = await Runner.RunAsync(req.InputPath!, outDir, req, baseAi, baseIngestion, baseMarker, baseRag, ragStore, lf, ct);
+    var response = await Runner.RunAsync(req.InputPath!, outDir, req, baseAi, baseIngestion, baseDocling, baseRag, ragStore, lf, ct, embedProgress);
     return Results.Ok(response);
 });
 
@@ -136,11 +247,11 @@ app.MapPost("/api/upload", async (HttpRequest request, ILoggerFactory lf, Cancel
         Chunks = form["chunks"] == "true",
     };
 
-    var response = await Runner.RunAsync(req.InputPath!, req.OutputDir!, req, baseAi, baseIngestion, baseMarker, baseRag, ragStore, lf, ct);
+    var response = await Runner.RunAsync(req.InputPath!, req.OutputDir!, req, baseAi, baseIngestion, baseDocling, baseRag, ragStore, lf, ct, embedProgress);
     return Results.Ok(response);
 });
 
-// ---- Graph-RAG query API ----
+// ---- RAG query API ----
 app.MapPost("/api/rag/ask", async (AskRequest r, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(r.Question))
@@ -164,6 +275,16 @@ app.MapGet("/api/docs/outline", async (string path, CancellationToken ct) =>
     return Results.Ok(MarkdownOutline.Parse(md));
 });
 
+// Raw Markdown of one previously-ingested document, so the Sources panel can preview it again
+// (the freshly-converted markdown is otherwise only available in the one-off /api/convert response).
+app.MapGet("/api/docs/content", async (string path, CancellationToken ct) =>
+{
+    var full = DocsLibrary.SafePath(docsDir, path);
+    if (full is null) return Results.BadRequest(new { error = "Không tìm thấy tài liệu." });
+    var md = await File.ReadAllTextAsync(full, ct);
+    return Results.Ok(new { path, markdown = md });
+});
+
 // Summarize the whole document, or one section when headingId is provided.
 app.MapPost("/api/summarize", async (SummarizeRequest r, CancellationToken ct) =>
 {
@@ -171,6 +292,16 @@ app.MapPost("/api/summarize", async (SummarizeRequest r, CancellationToken ct) =
     if (full is null) return Results.BadRequest(new { error = "Không tìm thấy tài liệu." });
     var md = await File.ReadAllTextAsync(full, ct);
     var result = await summaryService.SummarizeAsync(md, r.HeadingId, ct);
+    return Results.Ok(result);
+});
+
+// Summarize arbitrary text the user pasted into chat (no ingested document involved) — the chat
+// composer routes here when it detects a "summarize this" intent on a pasted passage.
+app.MapPost("/api/summarize-text", async (SummarizeTextRequest r, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(r.Text))
+        return Results.BadRequest(new { error = "Chưa có nội dung." });
+    var result = await summaryService.SummarizeAsync(r.Text!, null, ct);
     return Results.Ok(result);
 });
 
@@ -273,4 +404,7 @@ static string? SafeDestination(string rootFull, string rawName)
 record RevealRequest(string Path);
 record AskRequest(string? Question);
 record SummarizeRequest(string? Path, int? HeadingId);
+record SummarizeTextRequest(string? Text);
 record FindSourcesRequest(string? Text);
+record SetupRequest(string? Mode, string? ApiKey, string? ChatModel, string? GroundingApiKey, bool? ClearGroundingKey);
+record TestGeminiRequest(string? ApiKey, string? Model, string? Which);

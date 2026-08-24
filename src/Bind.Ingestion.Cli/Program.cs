@@ -14,10 +14,10 @@ using Serilog.Events;
 using Serilog.Extensions.Logging;
 
 const string Usage = """
-BIND Ingestion — convert PDF/Word/Excel/… into AI-friendly Markdown, and query them with Graph-RAG.
+BIND Ingestion — convert PDF/Word/Excel/… into AI-friendly Markdown, and query them with RAG.
 
 Usage:
-  bind-ingest <input> [options]        Convert file/dir → Markdown and index into the Graph-RAG store.
+  bind-ingest <input> [options]        Convert file/dir → Markdown and index into the RAG store.
   bind-ingest ask "<câu hỏi>" [options] Ask a question over the indexed corpus.
 
   <input>              A file or a directory to convert.
@@ -25,7 +25,7 @@ Usage:
 Options:
   -o, --out <dir>      Output directory (default: ./out or appsettings).
   --provider <name>    AI provider: local | openai | anthropic | gemini | none.
-  --model <id>         Model id (e.g. qwen3:8b, claude-opus-4-8, gpt-4o-mini, gemini-2.0-flash).
+  --model <id>         Model id (e.g. qwen3:8b, claude-opus-4-8, gpt-4o-mini, gemini-3.7-flash).
   --base-url <url>     Base URL for a local OpenAI-compatible server (default Ollama).
   --no-ai              Skip AI metadata; use heuristics only.
   --ocr / --no-ocr     Enable/disable OCR fallback for scanned PDFs (default: enabled).
@@ -35,9 +35,8 @@ Options:
   --chunks             Also emit a .chunks.json sidecar (RAG-ready).
 
   RAG:
-  --no-index           Convert only; do not index into the Graph-RAG store.
-  --no-graph           Index vectors only; skip LLM entity/relation extraction.
-  --db <path>          Graph-RAG SQLite file (default: <out>/rag.db).
+  --no-index           Convert only; do not index into the RAG store.
+  --db <path>          RAG SQLite file (default: <out>/rag.db).
   --top-k <n>          Chunks retrieved for 'ask' (default: 12).
 
   -v, --verbose        Debug logging.
@@ -74,7 +73,7 @@ var config = new ConfigurationBuilder()
 
 var ingestion = config.GetSection("Ingestion").Get<IngestionOptions>() ?? new IngestionOptions();
 var ai = config.GetSection("Ai").Get<AiOptions>() ?? new AiOptions();
-var marker = config.GetSection("Marker").Get<MarkerOptions>() ?? new MarkerOptions();
+var docling = config.GetSection("Docling").Get<DoclingOptions>() ?? new DoclingOptions();
 var rag = config.GetSection("Rag").Get<RagOptions>() ?? new RagOptions();
 
 // 'ask' verb: everything after it (that isn't a flag) is the question.
@@ -102,9 +101,8 @@ for (int i = 0; i < argsList.Count; i++)
         case "--no-recursive": ingestion.Recursive = false; break;
         case "--chunks": ingestion.WriteChunkSidecar = true; break;
         case "--no-index": doIndex = false; break;
-        case "--no-graph": rag.BuildGraph = false; break;
         case "--db": rag.DatabasePath = Next(argsList, ref i); break;
-        case "--top-k": rag.Graph.TopKChunks = int.TryParse(Next(argsList, ref i), out var tk) ? tk : rag.Graph.TopKChunks; break;
+        case "--top-k": rag.Retrieval.TopKChunks = int.TryParse(Next(argsList, ref i), out var tk) ? tk : rag.Retrieval.TopKChunks; break;
         default:
             if (a.StartsWith('-')) { log.LogError("Unknown option: {Opt}", a); return 2; }
             if (askMode) questionParts.Add(a); else inputPath ??= a;
@@ -120,7 +118,7 @@ if (!askMode) inputPath = Path.GetFullPath(inputPath!);
 using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); log.LogWarning("Cancelling…"); };
 
-// ---- ask verb: query the Graph-RAG store ----
+// ---- ask verb: query the RAG store ----
 if (askMode)
 {
     var question = string.Join(' ', questionParts).Trim();
@@ -129,8 +127,7 @@ if (askMode)
     IChatModel askChat = ChatModelFactory.Create(ai, log);
     using var ragAsk = RagService.Create(rag, askChat, ai.MaxTokens, defaultDbPath, log);
     var st = ragAsk.Stats();
-    log.LogInformation("RAG: {Docs} tài liệu · {Chunks} chunk · {Entities} thực thể · {Rel} quan hệ ({Db})",
-        st.Documents, st.Chunks, st.Entities, st.Relations, st.DatabasePath);
+    log.LogInformation("RAG: {Docs} tài liệu · {Chunks} chunk ({Db})", st.Documents, st.Chunks, st.DatabasePath);
     if (!ragAsk.EmbeddingsAvailable)
         log.LogWarning("Embeddings không khả dụng — cần Ollama + model '{Model}'.", rag.Embeddings.Model);
 
@@ -165,7 +162,6 @@ log.LogInformation("Pandoc: {P} | Tesseract OCR: {O} (langs {L})",
 // ---- AI model ----
 IOcrEngine ocr = ingestion.EnableOcr ? new TesseractCliOcrEngine(log) : new NullOcrEngine();
 IChatModel chat = ingestion.GenerateAiMetadata ? ChatModelFactory.Create(ai, log) : new NullChatModel();
-bool chatReachable = false;
 
 // ---- pre-flight AI health check (so we don't warn per-file) ----
 if (ingestion.GenerateAiMetadata && chat.IsAvailable)
@@ -176,7 +172,6 @@ if (ingestion.GenerateAiMetadata && chat.IsAvailable)
         probeCts.CancelAfter(TimeSpan.FromSeconds(20));
         _ = await chat.CompleteAsync("You are a health check.", "Reply with: ok", 8, probeCts.Token);
         log.LogInformation("AI: {Model} reachable.", chat.Name);
-        chatReachable = true;
     }
     catch (Exception ex)
     {
@@ -192,9 +187,12 @@ else if (ingestion.GenerateAiMetadata && !chat.IsAvailable)
 }
 
 // ---- run ----
-if (marker.Enabled)
-    log.LogInformation("PDF: Marker service {Url} (fallback PdfPig: {Fb})", marker.BaseUrl, marker.FallbackToPdfPig);
-var selector = ExtractorSelector.CreateDefault(marker, ocr, log);
+if (docling.Enabled)
+    log.LogInformation("PDF: Docling CLI '{Exe}' ({State}, fallback PdfPig: {Fb})",
+        docling.Executable,
+        DoclingExtractor.IsInstalled(docling.Executable) ? "available" : "MISSING",
+        docling.FallbackToPdfPig);
+var selector = ExtractorSelector.CreateDefault(docling, ocr, log);
 
 var pipeline = new IngestionPipeline(selector, chat, ingestion, log);
 
@@ -220,15 +218,12 @@ log.LogInformation("Done. {Ok} converted, {Skip} skipped, {Fail} failed → {Out
 foreach (var r in results.Where(r => !r.Success && !r.Skipped))
     log.LogError("  failed: {File} — {Err}", Path.GetFileName(r.SourcePath), r.Error);
 
-// ---- index into the Graph-RAG store ----
+// ---- index into the RAG store ----
 if (doIndex && ok > 0)
 {
-    IChatModel ragChat = chatReachable ? chat : new NullChatModel();
-    using var ragSvc = RagService.Create(rag, ragChat, ai.MaxTokens, defaultDbPath, log);
+    using var ragSvc = RagService.Create(rag, new NullChatModel(), ai.MaxTokens, defaultDbPath, log);
     if (!ragSvc.EmbeddingsAvailable)
-        log.LogWarning("Embeddings không khả dụng ({Model}) — nạp graph nhưng thiếu vector; 'ask' sẽ hạn chế.", rag.Embeddings.Model);
-    else if (!ragSvc.GraphEnabled)
-        log.LogInformation("Chỉ lập chỉ mục vector (graph tắt hoặc AI không sẵn sàng).");
+        log.LogWarning("Embeddings không khả dụng ({Model}) — tài liệu được lập chỉ mục nhưng thiếu vector; 'ask' sẽ hạn chế.", rag.Embeddings.Model);
 
     foreach (var r in results.Where(r => r.Success && r.OutputPath is not null && r.Metadata is not null))
     {
@@ -242,8 +237,7 @@ if (doIndex && ok > 0)
     }
 
     var s = ragSvc.Stats();
-    log.LogInformation("RAG store: {Docs} tài liệu · {Chunks} chunk · {Entities} thực thể · {Rel} quan hệ → {Db}",
-        s.Documents, s.Chunks, s.Entities, s.Relations, s.DatabasePath);
+    log.LogInformation("RAG store: {Docs} tài liệu · {Chunks} chunk → {Db}", s.Documents, s.Chunks, s.DatabasePath);
 }
 
 Log.CloseAndFlush();

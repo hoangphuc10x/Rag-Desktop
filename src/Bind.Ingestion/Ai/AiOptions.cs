@@ -9,7 +9,7 @@ public sealed class AiOptions
     /// <summary>
     /// Model id. For <c>local</c> (Ollama/LM Studio/llama.cpp) e.g. <c>qwen3:8b</c>.
     /// For <c>anthropic</c> use <c>claude-opus-4-8</c> (or <c>claude-haiku-4-5-20251001</c> for cheap high volume).
-    /// For <c>openai</c> e.g. <c>gpt-4o-mini</c>. For <c>gemini</c> e.g. <c>gemini-2.0-flash</c>.
+    /// For <c>openai</c> e.g. <c>gpt-4o-mini</c>. For <c>gemini</c> e.g. <c>gemini-3.7-flash</c>.
     /// </summary>
     public string Model { get; set; } = "qwen3:8b";
 

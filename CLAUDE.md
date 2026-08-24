@@ -9,6 +9,7 @@ Nội dung được tách theo chủ đề trong `.claude/rules/` và import và
 @.claude/rules/architecture.md
 @.claude/rules/api-endpoints.md
 @.claude/rules/configuration.md
+@.claude/rules/ui-ux.md
 @.claude/rules/build-test-run.md
 @.claude/rules/roadmap.md
 

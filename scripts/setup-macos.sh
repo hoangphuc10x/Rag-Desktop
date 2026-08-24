@@ -35,9 +35,12 @@ ollama pull qwen3:8b || echo "Bỏ qua pull (chạy 'ollama pull qwen3:8b' sau).
 echo "==> Tải model embeddings cho Graph-RAG (bge-m3 ~1.2GB, đa ngôn ngữ / tiếng Việt tốt)"
 ollama pull bge-m3 || echo "Bỏ qua pull (chạy 'ollama pull bge-m3' sau)."
 
-echo "==> (Tuỳ chọn) Marker PDF service — xử lý PDF chất lượng cao trên GPU (Python 3.10)"
-echo "    Chạy riêng khi cần:  bash scripts/run-marker.sh   (lần đầu tự tạo venv + tải torch/marker)"
-echo "    Cần Python 3.10+. Nếu bỏ qua, pipeline tự fallback về PdfPig in-process."
+echo "==> (Tuỳ chọn) Docling CLI — xử lý PDF chất lượng cao (layout/bảng/công thức/ảnh)"
+if command -v pipx >/dev/null 2>&1; then
+  pipx install docling || echo "Bỏ qua cài Docling (chạy 'pipx install docling' sau)."
+else
+  echo "    Cần pipx (hoặc pip install docling). Nếu bỏ qua, pipeline tự fallback về PdfPig in-process."
+fi
 
 echo "==> Kiểm tra .NET 8 SDK"
 if ! command -v dotnet >/dev/null 2>&1 && [ ! -x "$HOME/.dotnet/dotnet" ]; then

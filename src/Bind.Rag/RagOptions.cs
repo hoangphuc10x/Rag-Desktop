@@ -1,19 +1,16 @@
 namespace Bind.Rag;
 
-/// <summary>Configuration for the Graph-RAG store, embeddings and retrieval.</summary>
+/// <summary>Configuration for the RAG store, embeddings and retrieval.</summary>
 public sealed class RagOptions
 {
-    /// <summary>SQLite file backing the graph + vectors. Null → resolved next to the output dir.</summary>
+    /// <summary>SQLite file backing the chunks + vectors. Null → resolved next to the output dir.</summary>
     public string? DatabasePath { get; set; }
 
     /// <summary>Optional explicit path to the sqlite-vec loadable extension. Null → probe / fall back to C# cosine.</summary>
     public string? SqliteVecPath { get; set; }
 
-    /// <summary>Build the knowledge graph (LLM triple extraction) at ingest time. When false, only vectors are indexed.</summary>
-    public bool BuildGraph { get; set; } = true;
-
     public EmbeddingOptions Embeddings { get; set; } = new();
-    public GraphOptions Graph { get; set; } = new();
+    public RetrievalOptions Retrieval { get; set; } = new();
 }
 
 /// <summary>Embedding model configuration (OpenAI-compatible, e.g. Ollama bge-m3).</summary>
@@ -39,17 +36,11 @@ public sealed class EmbeddingOptions
     public int BatchSize { get; set; } = 16;
 }
 
-/// <summary>Retrieval / graph-traversal tuning.</summary>
-public sealed class GraphOptions
+/// <summary>Chunking and vector-retrieval tuning.</summary>
+public sealed class RetrievalOptions
 {
-    /// <summary>Hops to expand from seed entities in the knowledge graph.</summary>
-    public int MaxHops { get; set; } = 2;
-
     /// <summary>Chunks retrieved by vector search.</summary>
     public int TopKChunks { get; set; } = 12;
-
-    /// <summary>Entities retrieved by vector search to seed graph expansion.</summary>
-    public int TopEntities { get; set; } = 8;
 
     /// <summary>Max chunks assembled into the answer context (token-budget guard).</summary>
     public int MaxContextChunks { get; set; } = 10;

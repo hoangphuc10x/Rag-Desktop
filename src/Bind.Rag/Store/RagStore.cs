@@ -12,10 +12,10 @@ using Microsoft.Extensions.Logging;
 namespace Bind.Rag.Store;
 
 /// <summary>
-/// SQLite-backed store for the Graph-RAG index: documents, chunks (+ embeddings), entity nodes
-/// (+ embeddings) and relation edges. Vector search uses the sqlite-vec extension when it can be
-/// loaded, and otherwise falls back to brute-force cosine in C# (fine at desktop scale).
-/// All methods are synchronous and serialised behind a lock — the single connection is not thread-safe.
+/// SQLite-backed store for the RAG index: documents and chunks (+ embeddings). Vector search uses
+/// the sqlite-vec extension when it can be loaded, and otherwise falls back to brute-force cosine in
+/// C# (fine at desktop scale). All methods are synchronous and serialised behind a lock — the single
+/// connection is not thread-safe.
 /// </summary>
 public sealed class RagStore : IDisposable
 {
@@ -64,23 +64,6 @@ public sealed class RagStore : IDisposable
                 page_from INTEGER, page_to INTEGER, heading_path TEXT,
                 embedding BLOB);
             CREATE INDEX IF NOT EXISTS ix_chunks_doc ON chunks(doc_id);
-
-            CREATE TABLE IF NOT EXISTS entities(
-                id INTEGER PRIMARY KEY,
-                name TEXT, norm_name TEXT UNIQUE, type TEXT, description TEXT,
-                degree INTEGER DEFAULT 0, embedding BLOB);
-
-            CREATE TABLE IF NOT EXISTS relations(
-                id INTEGER PRIMARY KEY,
-                src_entity_id INTEGER, dst_entity_id INTEGER,
-                type TEXT, description TEXT, weight REAL DEFAULT 1.0, chunk_id INTEGER);
-            CREATE INDEX IF NOT EXISTS ix_rel_src ON relations(src_entity_id);
-            CREATE INDEX IF NOT EXISTS ix_rel_dst ON relations(dst_entity_id);
-
-            CREATE TABLE IF NOT EXISTS chunk_entities(
-                chunk_id INTEGER, entity_id INTEGER,
-                PRIMARY KEY(chunk_id, entity_id));
-            CREATE INDEX IF NOT EXISTS ix_ce_entity ON chunk_entities(entity_id);
             """);
     }
 
@@ -173,83 +156,6 @@ public sealed class RagStore : IDisposable
         }
     }
 
-    /// <summary>Insert or merge an entity by normalised name. Returns the entity id.</summary>
-    public long UpsertEntity(string name, string? type, string? description, float[]? embedding)
-    {
-        var norm = Normalize(name);
-        lock (_gate)
-        {
-            using var find = _conn.CreateCommand();
-            find.CommandText = "SELECT id, description FROM entities WHERE norm_name = $n";
-            find.Parameters.AddWithValue("$n", norm);
-            using (var r = find.ExecuteReader())
-            {
-                if (r.Read())
-                {
-                    long id = r.GetInt64(0);
-                    bool hadDesc = !r.IsDBNull(1) && r.GetString(1).Length > 0;
-                    r.Close();
-                    // Fill in a description if we didn't have one before.
-                    if (!hadDesc && !string.IsNullOrWhiteSpace(description))
-                    {
-                        using var upd = _conn.CreateCommand();
-                        upd.CommandText = "UPDATE entities SET description = $d WHERE id = $id";
-                        upd.Parameters.AddWithValue("$d", description!);
-                        upd.Parameters.AddWithValue("$id", id);
-                        upd.ExecuteNonQuery();
-                    }
-                    return id;
-                }
-            }
-
-            using var ins = _conn.CreateCommand();
-            ins.CommandText = """
-                INSERT INTO entities(name, norm_name, type, description, embedding)
-                VALUES ($name, $norm, $type, $desc, $emb);
-                SELECT last_insert_rowid();
-                """;
-            ins.Parameters.AddWithValue("$name", name);
-            ins.Parameters.AddWithValue("$norm", norm);
-            ins.Parameters.AddWithValue("$type", (object?)type ?? DBNull.Value);
-            ins.Parameters.AddWithValue("$desc", (object?)description ?? DBNull.Value);
-            ins.Parameters.AddWithValue("$emb", (object?)ToBlob(embedding) ?? DBNull.Value);
-            return (long)ins.ExecuteScalar()!;
-        }
-    }
-
-    public void AddRelation(long srcId, long dstId, string? type, string? description, long? chunkId, double weight = 1.0)
-    {
-        if (srcId == dstId) return;
-        lock (_gate)
-        {
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = """
-                INSERT INTO relations(src_entity_id, dst_entity_id, type, description, weight, chunk_id)
-                VALUES ($s, $d, $t, $desc, $w, $c);
-                UPDATE entities SET degree = degree + 1 WHERE id IN ($s, $d);
-                """;
-            cmd.Parameters.AddWithValue("$s", srcId);
-            cmd.Parameters.AddWithValue("$d", dstId);
-            cmd.Parameters.AddWithValue("$t", (object?)type ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$desc", (object?)description ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$w", weight);
-            cmd.Parameters.AddWithValue("$c", (object?)chunkId ?? DBNull.Value);
-            cmd.ExecuteNonQuery();
-        }
-    }
-
-    public void LinkChunkEntity(long chunkId, long entityId)
-    {
-        lock (_gate)
-        {
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "INSERT OR IGNORE INTO chunk_entities(chunk_id, entity_id) VALUES ($c, $e)";
-            cmd.Parameters.AddWithValue("$c", chunkId);
-            cmd.Parameters.AddWithValue("$e", entityId);
-            cmd.ExecuteNonQuery();
-        }
-    }
-
     // ---- retrieval ---------------------------------------------------------
 
     public IReadOnlyList<ChunkHit> SearchChunks(float[] query, int k)
@@ -311,146 +217,6 @@ public sealed class RagStore : IDisposable
         DocTitle: r.IsDBNull(7) ? null : r.GetString(7), SourcePath: r.IsDBNull(8) ? null : r.GetString(8),
         Score: score);
 
-    public IReadOnlyList<EntityHit> SearchEntities(float[] query, int k)
-    {
-        lock (_gate)
-        {
-            using var cmd = _conn.CreateCommand();
-            if (_vecAvailable)
-            {
-                try
-                {
-                    cmd.CommandText = """
-                        SELECT id, name, type, description, vec_distance_cosine(embedding, vec_f32($q)) AS dist
-                        FROM entities WHERE embedding IS NOT NULL ORDER BY dist ASC LIMIT $k;
-                        """;
-                    cmd.Parameters.AddWithValue("$q", ToJson(query));
-                    cmd.Parameters.AddWithValue("$k", k);
-                    using var r = cmd.ExecuteReader();
-                    var hits = new List<EntityHit>();
-                    while (r.Read())
-                        hits.Add(new EntityHit(r.GetInt64(0), r.GetString(1),
-                            r.IsDBNull(2) ? null : r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
-                            1.0 - r.GetDouble(4)));
-                    return hits;
-                }
-                catch (Exception ex) { _log.LogDebug(ex, "vec entity search failed; C# fallback."); }
-            }
-
-            cmd.Parameters.Clear();
-            cmd.CommandText = "SELECT id, name, type, description, embedding FROM entities WHERE embedding IS NOT NULL;";
-            using var rr = cmd.ExecuteReader();
-            var scored = new List<EntityHit>();
-            while (rr.Read())
-            {
-                var emb = FromBlob((byte[])rr.GetValue(4));
-                scored.Add(new EntityHit(rr.GetInt64(0), rr.GetString(1),
-                    rr.IsDBNull(2) ? null : rr.GetString(2), rr.IsDBNull(3) ? null : rr.GetString(3),
-                    Cosine(query, emb)));
-            }
-            return scored.OrderByDescending(h => h.Score).Take(k).ToList();
-        }
-    }
-
-    /// <summary>Breadth-first expansion from seed entities over relation edges (both directions).</summary>
-    public IReadOnlyList<long> NeighborsWithinHops(IEnumerable<long> seedIds, int hops)
-    {
-        lock (_gate)
-        {
-            var visited = new HashSet<long>(seedIds);
-            var frontier = new List<long>(visited);
-            for (int h = 0; h < hops && frontier.Count > 0; h++)
-            {
-                var ids = string.Join(",", frontier);
-                if (ids.Length == 0) break;
-                using var cmd = _conn.CreateCommand();
-                cmd.CommandText =
-                    $"SELECT src_entity_id, dst_entity_id FROM relations " +
-                    $"WHERE src_entity_id IN ({ids}) OR dst_entity_id IN ({ids});";
-                var next = new List<long>();
-                using var r = cmd.ExecuteReader();
-                while (r.Read())
-                {
-                    foreach (var id in new[] { r.GetInt64(0), r.GetInt64(1) })
-                        if (visited.Add(id)) next.Add(id);
-                }
-                frontier = next;
-            }
-            return visited.ToList();
-        }
-    }
-
-    /// <summary>Chunks that mention any of the given entities, scored by how many they mention.</summary>
-    public IReadOnlyList<ChunkHit> ChunksForEntities(IEnumerable<long> entityIds, int limit)
-    {
-        var ids = entityIds.Distinct().ToList();
-        if (ids.Count == 0) return Array.Empty<ChunkHit>();
-        lock (_gate)
-        {
-            var inList = string.Join(",", ids);
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = $"""
-                SELECT c.id, c.doc_id, c.ordinal, c.text, c.page_from, c.page_to, c.heading_path,
-                       d.title, d.source_path, COUNT(*) AS hits
-                FROM chunk_entities ce
-                JOIN chunks c ON c.id = ce.chunk_id
-                JOIN documents d ON d.id = c.doc_id
-                WHERE ce.entity_id IN ({inList})
-                GROUP BY c.id ORDER BY hits DESC LIMIT $lim;
-                """;
-            cmd.Parameters.AddWithValue("$lim", limit);
-            using var r = cmd.ExecuteReader();
-            var list = new List<ChunkHit>();
-            while (r.Read())
-                list.Add(ReadChunkHit(r, score: r.GetInt32(9))); // score = mention count
-            return list;
-        }
-    }
-
-    /// <summary>Distinct entity ids mentioned by any of the given chunks.</summary>
-    public IReadOnlyList<long> EntitiesForChunks(IEnumerable<long> chunkIds)
-    {
-        var ids = chunkIds.Distinct().ToList();
-        if (ids.Count == 0) return Array.Empty<long>();
-        lock (_gate)
-        {
-            var inList = string.Join(",", ids);
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = $"SELECT DISTINCT entity_id FROM chunk_entities WHERE chunk_id IN ({inList});";
-            using var r = cmd.ExecuteReader();
-            var list = new List<long>();
-            while (r.Read()) list.Add(r.GetInt64(0));
-            return list;
-        }
-    }
-
-    /// <summary>Relations whose both endpoints are within the given entity set (for display).</summary>
-    public IReadOnlyList<RelationRow> RelationsAmong(IEnumerable<long> entityIds, int limit)
-    {
-        var ids = entityIds.Distinct().ToList();
-        if (ids.Count == 0) return Array.Empty<RelationRow>();
-        lock (_gate)
-        {
-            var inList = string.Join(",", ids);
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = $"""
-                SELECT rel.id, rel.src_entity_id, rel.dst_entity_id, s.name, t.name, rel.type, rel.description
-                FROM relations rel
-                JOIN entities s ON s.id = rel.src_entity_id
-                JOIN entities t ON t.id = rel.dst_entity_id
-                WHERE rel.src_entity_id IN ({inList}) AND rel.dst_entity_id IN ({inList})
-                LIMIT $lim;
-                """;
-            cmd.Parameters.AddWithValue("$lim", limit);
-            using var r = cmd.ExecuteReader();
-            var list = new List<RelationRow>();
-            while (r.Read())
-                list.Add(new RelationRow(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetString(3), r.GetString(4),
-                    r.IsDBNull(5) ? null : r.GetString(5), r.IsDBNull(6) ? null : r.GetString(6)));
-            return list;
-        }
-    }
-
     public RagStats Stats()
     {
         lock (_gate)
@@ -458,8 +224,6 @@ public sealed class RagStore : IDisposable
             return new RagStats(
                 Documents: (int)Count("documents"),
                 Chunks: (int)Count("chunks"),
-                Entities: (int)Count("entities"),
-                Relations: (int)Count("relations"),
                 DatabasePath: DatabasePath,
                 VectorAcceleration: _vecAvailable);
         }
@@ -468,7 +232,7 @@ public sealed class RagStore : IDisposable
     public void Reset()
     {
         lock (_gate)
-            Exec("DELETE FROM relations; DELETE FROM chunk_entities; DELETE FROM chunks; DELETE FROM entities; DELETE FROM documents;");
+            Exec("DELETE FROM chunks; DELETE FROM documents;");
     }
 
     // ---- helpers -----------------------------------------------------------
@@ -477,8 +241,6 @@ public sealed class RagStore : IDisposable
     {
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = """
-            DELETE FROM relations WHERE chunk_id IN (SELECT id FROM chunks WHERE doc_id IN (SELECT id FROM documents WHERE source_path = $s));
-            DELETE FROM chunk_entities WHERE chunk_id IN (SELECT id FROM chunks WHERE doc_id IN (SELECT id FROM documents WHERE source_path = $s));
             DELETE FROM chunks WHERE doc_id IN (SELECT id FROM documents WHERE source_path = $s);
             DELETE FROM documents WHERE source_path = $s;
             """;
@@ -551,9 +313,6 @@ public sealed class RagStore : IDisposable
         if (na == 0 || nb == 0) return 0;
         return dot / (Math.Sqrt(na) * Math.Sqrt(nb));
     }
-
-    internal static string Normalize(string name) =>
-        name.Trim().ToLowerInvariant().Normalize(NormalizationForm.FormKC);
 
     public void Dispose()
     {

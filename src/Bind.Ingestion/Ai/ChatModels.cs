@@ -109,7 +109,11 @@ public sealed class GeminiChatModel : IGroundedChatModel
             {
                 new { role = "user", parts = new[] { new { text = userPrompt } } },
             },
-            generationConfig = new { maxOutputTokens = maxTokens, temperature = _temperature },
+            // thinkingBudget: 0 disables extended "thinking" tokens on reasoning-capable models
+            // (Gemini 2.5+/3.x) — without it, a small maxOutputTokens (metadata calls, the startup/Test
+            // kết nối health check) can be entirely consumed by invisible reasoning tokens, leaving no
+            // visible answer at all.
+            generationConfig = new { maxOutputTokens = maxTokens, temperature = _temperature, thinkingConfig = new { thinkingBudget = 0 } },
         };
 
         var url = $"v1beta/models/{_model}:generateContent?key={Uri.EscapeDataString(_apiKey)}";
@@ -123,8 +127,12 @@ public sealed class GeminiChatModel : IGroundedChatModel
             return string.Empty;
 
         var sb = new StringBuilder();
-        foreach (var part in candidates[0].GetProperty("content").GetProperty("parts").EnumerateArray())
-            if (part.TryGetProperty("text", out var t)) sb.Append(t.GetString());
+        // TryGetProperty (not the throwing GetProperty) — a candidate can legitimately have no `content`
+        // at all (e.g. finishReason SAFETY/RECITATION with nothing to say), which must degrade to an
+        // empty reply rather than crash the caller.
+        if (candidates[0].TryGetProperty("content", out var content) && content.TryGetProperty("parts", out var parts))
+            foreach (var part in parts.EnumerateArray())
+                if (part.TryGetProperty("text", out var t)) sb.Append(t.GetString());
         return sb.ToString();
     }
 

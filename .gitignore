@@ -7,6 +7,7 @@ obj/
 # Ingestion output (default folder)
 /out/
 **/out/
+/docs/
 
 # Local models (large GGUF/ONNX files should not be committed)
 /models/

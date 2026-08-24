@@ -13,27 +13,24 @@ using Microsoft.Extensions.Logging;
 namespace Bind.Rag;
 
 /// <summary>
-/// Facade that wires the Graph-RAG stack (store + embeddings + graph extraction + retrieval + answering)
-/// from <see cref="RagOptions"/> and a chat model. Shared by the CLI and the desktop backend.
+/// Facade that wires the RAG stack (store + embeddings + retrieval + answering) from
+/// <see cref="RagOptions"/> and a chat model. Shared by the CLI and the desktop backend.
 /// </summary>
 public sealed class RagService : IDisposable
 {
-    private readonly GraphRagIndexer _indexer;
+    private readonly RagIndexer _indexer;
     private readonly AnswerService _answer;
     private readonly IEmbeddingModel _embed;
     private readonly bool _ownsStore;
 
     public RagStore Store { get; }
-    public bool GraphEnabled { get; }
 
-    private RagService(RagStore store, GraphRagIndexer indexer, AnswerService answer, IEmbeddingModel embed,
-        bool graphEnabled, bool ownsStore)
+    private RagService(RagStore store, RagIndexer indexer, AnswerService answer, IEmbeddingModel embed, bool ownsStore)
     {
         Store = store;
         _indexer = indexer;
         _answer = answer;
         _embed = embed;
-        GraphEnabled = graphEnabled;
         _ownsStore = ownsStore;
     }
 
@@ -47,16 +44,14 @@ public sealed class RagService : IDisposable
 
     /// <summary>Create a service over an existing (shared) store — used by the desktop backend singleton.</summary>
     public static RagService Create(RagOptions options, IChatModel chat, int answerMaxTokens, RagStore store, ILogger log,
-        bool ownsStore = false)
+        bool ownsStore = false, IngestProgress? progress = null)
     {
-        var embed = EmbeddingModelFactory.Create(options.Embeddings, log);
-        bool graphEnabled = options.BuildGraph && chat.IsAvailable;
-        GraphExtractor? graph = graphEnabled ? new GraphExtractor(chat, answerMaxTokens, log) : null;
+        var embed = EmbeddingModelFactory.Create(options.Embeddings, log, progress);
 
-        var indexer = new GraphRagIndexer(store, embed, graph, options.Graph, log);
-        var retriever = new GraphRagRetriever(store, embed, options.Graph, log);
+        var indexer = new RagIndexer(store, embed, options.Retrieval, log);
+        var retriever = new RagRetriever(store, embed, options.Retrieval, log);
         var answer = new AnswerService(retriever, chat, answerMaxTokens, log);
-        return new RagService(store, indexer, answer, embed, graphEnabled, ownsStore);
+        return new RagService(store, indexer, answer, embed, ownsStore);
     }
 
     public bool EmbeddingsAvailable => _embed.IsAvailable;

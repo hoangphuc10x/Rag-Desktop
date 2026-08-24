@@ -10,8 +10,8 @@ Stack chính thức của dự án. Khi thêm/đổi công nghệ phải cân nh
 | Excel/CSV | extractor riêng (XlsxExtractor) | `.doc/.xls` cũ **không** hỗ trợ trực tiếp |
 | OCR | **Tesseract CLI** (+ `vie`) | optional, cho ảnh trong PDF scan |
 | Vector store | **SQLite + sqlite-vec** | 1 file `rag.db`, không cần server; fallback cosine C# |
-| Embeddings | **Ollama `bge-m3`** (1024d) | đa ngữ, tốt cho tiếng Việt; hoặc Gemini `text-embedding-004` (768d) |
-| Chat/metadata/graph | Local (Ollama/LM Studio, OpenAI-compat) **hoặc** Cloud (Anthropic SDK / OpenAI / Gemini) | chọn qua `--provider` hoặc Settings |
+| Embeddings | **Ollama `bge-m3`** (1024d) | đa ngữ, tốt cho tiếng Việt; hoặc Gemini `gemini-embedding-001` (truncate MRL về 768d) |
+| Chat/metadata/trả lời | Local (Ollama/LM Studio, OpenAI-compat) **hoặc** Cloud (Anthropic SDK / OpenAI / Gemini) | chọn qua `--provider` hoặc Settings |
 | Desktop shell | **Photino** + Kestrel | |
 | UI | **React 18 + Vite 5 + TypeScript**, `marked` để render MD | web/ |
 | Test | **xUnit** | tests/ |

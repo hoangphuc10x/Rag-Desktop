@@ -2,61 +2,28 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Bind.Ingestion.Abstractions;
 using Bind.Ingestion.Extraction;
 using Bind.Ingestion.Models;
 using Bind.Ingestion.Ocr;
+using Bind.Rag;
+using Bind.Rag.Embeddings;
 using Bind.Rag.Indexing;
+using Bind.Rag.Query;
 using Bind.Rag.Store;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Bind.Ingestion.Tests;
 
-public class GraphExtractorTests
+public class RagIndexerTests
 {
-    [Fact]
-    public void Parses_entities_and_relations_from_fenced_json()
-    {
-        const string reply = """
-            Sure, here you go:
-            ```json
-            {"entities":[{"name":"WOHHUP","type":"organization","description":"nhà thầu"},
-                         {"name":"Nguyễn Văn A","type":"person","description":"kỹ sư"}],
-             "relations":[{"source":"Nguyễn Văn A","target":"WOHHUP","type":"works_for","description":""}]}
-            ```
-            """;
-        var g = GraphExtractor.Parse(reply);
-        Assert.Equal(2, g.Entities.Count);
-        Assert.Single(g.Relations);
-        Assert.Equal("WOHHUP", g.Relations[0].Target);
-    }
-
-    [Fact]
-    public void Drops_relations_with_unknown_endpoints()
-    {
-        const string reply = """{"entities":[{"name":"A"}],"relations":[{"source":"A","target":"Ghost"}]}""";
-        var g = GraphExtractor.Parse(reply);
-        Assert.Single(g.Entities);
-        Assert.Empty(g.Relations); // "Ghost" isn't an extracted entity
-    }
-
-    [Fact]
-    public void Returns_empty_on_garbage()
-    {
-        Assert.Empty(GraphExtractor.Parse("no json at all").Entities);
-        Assert.Empty(GraphExtractor.Parse("").Entities);
-        Assert.Empty(GraphExtractor.Parse("{ broken").Entities);
-    }
-
     [Fact]
     public void StripFrontmatter_removes_leading_yaml_block()
     {
         const string md = "---\ntitle: X\nlanguage: vi\n---\n\n# Body\n\nHello.";
-        var body = GraphRagIndexer.StripFrontmatter(md);
+        var body = RagIndexer.StripFrontmatter(md);
         Assert.StartsWith("# Body", body);
         Assert.DoesNotContain("title:", body);
     }
@@ -89,39 +56,6 @@ public class RagStoreTests
     }
 
     [Fact]
-    public void Entities_merge_by_normalized_name_and_relations_expand()
-    {
-        var db = TempDb();
-        try
-        {
-            using var store = new RagStore(db, dimensions: 3, vecExtensionPath: null, NullLogger.Instance);
-            long doc = store.UpsertDocument(new DocumentMetadata { SourcePath = "a.pdf" });
-            long chunk = store.AddChunk(doc, new ChunkInput(0, "text", null, null, null), new[] { 1f, 0f, 0f });
-
-            long a1 = store.UpsertEntity("WOHHUP", "org", "nhà thầu", new[] { 1f, 0f, 0f });
-            long a2 = store.UpsertEntity("wohhup", "org", null, null);   // same normalized name
-            long b = store.UpsertEntity("Dự án X", "project", "toà nhà", new[] { 0f, 1f, 0f });
-            Assert.Equal(a1, a2);
-
-            store.LinkChunkEntity(chunk, a1);
-            store.LinkChunkEntity(chunk, b);
-            store.AddRelation(a1, b, "builds", null, chunk);
-
-            var neighbors = store.NeighborsWithinHops(new[] { a1 }, hops: 1);
-            Assert.Contains(b, neighbors);
-
-            var chunks = store.ChunksForEntities(new[] { a1, b }, limit: 5);
-            Assert.Single(chunks);
-
-            var stats = store.Stats();
-            Assert.Equal(1, stats.Documents);
-            Assert.Equal(2, stats.Entities);
-            Assert.Equal(1, stats.Relations);
-        }
-        finally { File.Delete(db); }
-    }
-
-    [Fact]
     public void Reingesting_same_source_replaces_chunks()
     {
         var db = TempDb();
@@ -143,17 +77,41 @@ public class RagStoreTests
     }
 }
 
-public class MarkerPdfExtractorTests
+public class RagRetrieverTests
 {
-    private sealed class StubHandler : HttpMessageHandler
+    // Mirrors OpenAiCompatibleEmbeddingModel: IsAvailable is always true because the client has no way
+    // to know the server (e.g. Ollama) is unreachable until it actually makes a call.
+    private sealed class ThrowingEmbeddingModel : IEmbeddingModel
     {
-        private readonly Func<HttpRequestMessage, HttpResponseMessage> _fn;
-        public StubHandler(Func<HttpRequestMessage, HttpResponseMessage> fn) => _fn = fn;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
-            Task.FromResult(_fn(request));
+        public string Name => "throwing";
+        public bool IsAvailable => true;
+        public int Dimensions => 3;
+        public Task<float[][]> EmbedAsync(IReadOnlyList<string> texts, CancellationToken ct) =>
+            throw new InvalidOperationException("Connection refused");
     }
 
-    private sealed class MarkerFallback : IDocumentExtractor
+    [Fact]
+    public async Task Retrieve_degrades_gracefully_when_embedding_call_throws()
+    {
+        var db = Path.Combine(Path.GetTempPath(), "bind-rag-test-" + Guid.NewGuid().ToString("N")[..8] + ".db");
+        try
+        {
+            using var store = new RagStore(db, dimensions: 3, vecExtensionPath: null, NullLogger.Instance);
+            var retriever = new RagRetriever(store, new ThrowingEmbeddingModel(), new RetrievalOptions(), NullLogger.Instance);
+
+            var ctx = await retriever.RetrieveAsync("hello", CancellationToken.None);
+
+            Assert.False(ctx.Ready);
+            Assert.NotNull(ctx.Note);
+            Assert.Empty(ctx.Chunks);
+        }
+        finally { File.Delete(db); }
+    }
+}
+
+public class DoclingExtractorTests
+{
+    private sealed class FakeFallback : IDocumentExtractor
     {
         public bool Called { get; private set; }
         public string[] SupportedExtensions => new[] { ".pdf" };
@@ -166,45 +124,23 @@ public class MarkerPdfExtractorTests
 
     private static string TempPdf()
     {
-        var p = Path.Combine(Path.GetTempPath(), "bind-marker-test-" + Guid.NewGuid().ToString("N")[..8] + ".pdf");
+        var p = Path.Combine(Path.GetTempPath(), "bind-docling-test-" + Guid.NewGuid().ToString("N")[..8] + ".pdf");
         File.WriteAllBytes(p, new byte[] { 0x25, 0x50, 0x44, 0x46 }); // "%PDF"
         return p;
     }
 
+    // A name that will never resolve on PATH, so DoclingAvailable is false and the CLI is never run.
+    private static DoclingOptions MissingCli(bool fallback) =>
+        new() { Executable = "docling-nonexistent-" + Guid.NewGuid().ToString("N")[..8], FallbackToPdfPig = fallback };
+
     [Fact]
-    public async Task Success_builds_rawmarkdown_and_inline_media()
+    public async Task Missing_cli_falls_back_when_enabled()
     {
         var pdf = TempPdf();
         try
         {
-            const string json = """
-                {"markdown":"# Title\n\n![](img-1.png)","images":{"img-1.png":"aGVsbG8="},"metadata":{"page_count":3}}
-                """;
-            var http = new HttpClient(new StubHandler(_ =>
-                new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) }));
-            var fallback = new MarkerFallback();
-            var ex = new MarkerPdfExtractor(new MarkerOptions { BaseUrl = "http://localhost:9/" }, fallback, NullLogger.Instance, http);
-
-            var doc = await ex.ExtractAsync(pdf, new IngestionOptions(), CancellationToken.None);
-
-            Assert.False(fallback.Called);
-            Assert.Contains(doc.Blocks, b => b.Kind == BlockKind.RawMarkdown && b.Text.Contains("# Title"));
-            Assert.True(doc.InlineMedia.ContainsKey("img-1.png"));
-            Assert.Equal(3, doc.PageCount);
-        }
-        finally { File.Delete(pdf); }
-    }
-
-    [Fact]
-    public async Task Service_error_falls_back_when_enabled()
-    {
-        var pdf = TempPdf();
-        try
-        {
-            var http = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError)));
-            var fallback = new MarkerFallback();
-            var opts = new MarkerOptions { BaseUrl = "http://localhost:9/", FallbackToPdfPig = true };
-            var ex = new MarkerPdfExtractor(opts, fallback, NullLogger.Instance, http);
+            var fallback = new FakeFallback();
+            var ex = new DoclingExtractor(MissingCli(fallback: true), fallback, NullLogger.Instance);
 
             var doc = await ex.ExtractAsync(pdf, new IngestionOptions(), CancellationToken.None);
 
@@ -215,18 +151,22 @@ public class MarkerPdfExtractorTests
     }
 
     [Fact]
-    public async Task Service_error_throws_when_fallback_disabled()
+    public async Task Missing_cli_throws_when_fallback_disabled()
     {
         var pdf = TempPdf();
         try
         {
-            var http = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError)));
-            var opts = new MarkerOptions { BaseUrl = "http://localhost:9/", FallbackToPdfPig = false };
-            var ex = new MarkerPdfExtractor(opts, new MarkerFallback(), NullLogger.Instance, http);
+            var ex = new DoclingExtractor(MissingCli(fallback: false), new FakeFallback(), NullLogger.Instance);
 
             await Assert.ThrowsAnyAsync<Exception>(() =>
                 ex.ExtractAsync(pdf, new IngestionOptions(), CancellationToken.None));
         }
         finally { File.Delete(pdf); }
+    }
+
+    [Fact]
+    public void IsInstalled_is_false_for_unknown_executable()
+    {
+        Assert.False(DoclingExtractor.IsInstalled("docling-nonexistent-" + Guid.NewGuid().ToString("N")[..8]));
     }
 }

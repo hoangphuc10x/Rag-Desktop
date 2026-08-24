@@ -7,7 +7,7 @@ Danh sách endpoint do Kestrel phục vụ, định nghĩa trong [Program.cs](..
 | `GET /api/status` | Trạng thái app / khả dụng của AI, embeddings |
 | `POST /api/convert` | Ingest tài liệu theo đường dẫn |
 | `POST /api/upload` | Upload file rồi ingest |
-| `POST /api/rag/ask` | Hỏi–đáp Graph-RAG |
+| `POST /api/rag/ask` | Hỏi–đáp RAG (vector search + LLM) |
 | `GET /api/rag/stats` | Thống kê index |
 | `POST /api/rag/reset` | Xóa index (dùng khi đổi số chiều embedding) |
 | `GET /api/docs` | Liệt kê docs/*.md |

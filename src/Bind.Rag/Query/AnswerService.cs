@@ -18,12 +18,10 @@ public sealed record Citation(int Index, long ChunkId, string? DocTitle, string?
 public sealed record RagAnswer(
     string Answer,
     IReadOnlyList<Citation> Citations,
-    IReadOnlyList<string> Entities,
-    IReadOnlyList<string> Relations,
     bool Grounded,
     string? Note);
 
-/// <summary>Turns a question into a grounded, cited answer using Graph-RAG retrieval + an LLM.</summary>
+/// <summary>Turns a question into a grounded, cited answer using vector retrieval + an LLM.</summary>
 public sealed class AnswerService
 {
     private const string SystemPrompt =
@@ -33,12 +31,12 @@ public sealed class AnswerService
     private const int SnippetChars = 240;
     private const int MaxChunkChars = 1600;
 
-    private readonly GraphRagRetriever _retriever;
+    private readonly RagRetriever _retriever;
     private readonly IChatModel _chat;
     private readonly int _maxTokens;
     private readonly ILogger _log;
 
-    public AnswerService(GraphRagRetriever retriever, IChatModel chat, int maxTokens, ILogger log)
+    public AnswerService(RagRetriever retriever, IChatModel chat, int maxTokens, ILogger log)
     {
         _retriever = retriever;
         _chat = chat;
@@ -52,20 +50,15 @@ public sealed class AnswerService
         var citations = ctx.Chunks
             .Select((c, i) => new Citation(i + 1, c.ChunkId, c.DocTitle, c.SourcePath, c.PageFrom, Snippet(c.Text)))
             .ToList();
-        var entities = ctx.Entities.Select(e => e.Name).ToList();
-        var relations = ctx.Relations
-            .Select(r => $"{r.SrcName} —{r.Type ?? "liên quan"}→ {r.DstName}")
-            .Distinct().ToList();
 
         if (!ctx.Ready || ctx.Chunks.Count == 0)
-            return new RagAnswer(ctx.Note ?? "Không có ngữ cảnh phù hợp.", citations, entities, relations,
-                Grounded: false, Note: ctx.Note);
+            return new RagAnswer(ctx.Note ?? "Không có ngữ cảnh phù hợp.", citations, Grounded: false, Note: ctx.Note);
 
         if (!_chat.IsAvailable)
         {
             // No LLM configured: return the most relevant snippets as an extractive fallback.
             var extractive = string.Join("\n\n", ctx.Chunks.Take(3).Select((c, i) => $"[{i + 1}] {Snippet(c.Text)}"));
-            return new RagAnswer(extractive, citations, entities, relations, Grounded: false,
+            return new RagAnswer(extractive, citations, Grounded: false,
                 Note: "Chưa cấu hình model trả lời — hiển thị trích đoạn liên quan nhất.");
         }
 
@@ -73,14 +66,14 @@ public sealed class AnswerService
         try
         {
             var answer = await _chat.CompleteAsync(SystemPrompt, prompt, _maxTokens, ct);
-            return new RagAnswer(answer.Trim(), citations, entities, relations, Grounded: true, Note: null);
+            return new RagAnswer(answer.Trim(), citations, Grounded: true, Note: null);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             _log.LogWarning("Answer generation failed: {Msg}", ex.Message);
             var extractive = string.Join("\n\n", ctx.Chunks.Take(3).Select((c, i) => $"[{i + 1}] {Snippet(c.Text)}"));
-            return new RagAnswer(extractive, citations, entities, relations, Grounded: false,
+            return new RagAnswer(extractive, citations, Grounded: false,
                 Note: $"Lỗi khi gọi model trả lời ({ex.Message}). Hiển thị trích đoạn.");
         }
     }

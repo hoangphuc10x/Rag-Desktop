@@ -8,7 +8,7 @@ namespace Bind.Ingestion.Extraction;
 /// <summary>Routes a file extension to the appropriate extractor.</summary>
 public sealed class ExtractorSelector
 {
-    // PDF may be either the in-process PdfExtractor or the MarkerPdfExtractor (which itself
+    // PDF may be either the in-process PdfExtractor or the DoclingExtractor (which itself
     // falls back to PdfExtractor), so it is held as the interface.
     private readonly IDocumentExtractor _pdf;
     private readonly PandocExtractor _pandoc;
@@ -24,14 +24,14 @@ public sealed class ExtractorSelector
     }
 
     /// <summary>
-    /// Builds a selector with the standard set of extractors. PDFs go through the Marker service
-    /// when <paramref name="marker"/> is enabled (with PdfPig fallback), otherwise PdfPig directly.
+    /// Builds a selector with the standard set of extractors. PDFs go through the Docling CLI
+    /// when <paramref name="docling"/> is enabled (with PdfPig fallback), otherwise PdfPig directly.
     /// </summary>
-    public static ExtractorSelector CreateDefault(MarkerOptions? marker, IOcrEngine ocr, ILogger log)
+    public static ExtractorSelector CreateDefault(DoclingOptions? docling, IOcrEngine ocr, ILogger log)
     {
         var pdfPig = new PdfExtractor(ocr, log);
-        IDocumentExtractor pdf = marker is { Enabled: true }
-            ? new MarkerPdfExtractor(marker, pdfPig, log)
+        IDocumentExtractor pdf = docling is { Enabled: true }
+            ? new DoclingExtractor(docling, pdfPig, log)
             : pdfPig;
         return new ExtractorSelector(pdf, new PandocExtractor(log), new XlsxExtractor(), new PlainTextExtractor());
     }

@@ -6,6 +6,7 @@ using Bind.Ingestion.Models;
 using Bind.Ingestion.Ocr;
 using Bind.Ingestion.Pipeline;
 using Bind.Rag;
+using Bind.Rag.Embeddings;
 using Bind.Rag.Store;
 using Microsoft.Extensions.Logging;
 
@@ -21,7 +22,7 @@ public sealed class ConvertRequest
     public bool Ai { get; set; } = true;
     public bool Ocr { get; set; } = true;
     public bool Chunks { get; set; } = false;
-    /// <summary>Also index the converted documents into the Graph-RAG store.</summary>
+    /// <summary>Also index the converted documents into the RAG store.</summary>
     public bool Index { get; set; } = true;
 }
 
@@ -30,8 +31,7 @@ public sealed record FileResultDto(
     string? SkipReason, string? Error, DocumentMetadata? Metadata, string? Markdown);
 
 public sealed record ConvertResponse(
-    string OutputDir, string? Note, IReadOnlyList<FileResultDto> Results,
-    int? IndexedChunks = null, int? IndexedEntities = null, int? IndexedRelations = null);
+    string OutputDir, string? Note, IReadOnlyList<FileResultDto> Results, int? IndexedChunks = null);
 
 /// <summary>Builds and runs the ingestion pipeline for one request, mapping results to UI-friendly DTOs.</summary>
 public static class Runner
@@ -42,11 +42,12 @@ public static class Runner
         ConvertRequest req,
         AiOptions baseAi,
         IngestionOptions baseIngestion,
-        MarkerOptions marker,
+        DoclingOptions docling,
         RagOptions rag,
         RagStore? ragStore,
         ILoggerFactory loggerFactory,
-        CancellationToken ct)
+        CancellationToken ct,
+        IngestProgress? embedProgress = null)
     {
         var log = loggerFactory.CreateLogger("bind");
 
@@ -102,7 +103,7 @@ public static class Runner
         }
 
         IOcrEngine ocr = options.EnableOcr ? new TesseractCliOcrEngine(log) : new NullOcrEngine();
-        var selector = ExtractorSelector.CreateDefault(marker, ocr, log);
+        var selector = ExtractorSelector.CreateDefault(docling, ocr, log);
 
         var pipeline = new IngestionPipeline(selector, chat, options, log);
         var results = await pipeline.IngestAsync(inputPath, ct);
@@ -126,30 +127,29 @@ public static class Runner
                 Markdown: markdown));
         }
 
-        // ---- index into the shared Graph-RAG store ----
-        int? indexedChunks = null, indexedEntities = null, indexedRelations = null;
+        // ---- index into the shared RAG store ----
+        int? indexedChunks = null;
         if (req.Index && ragStore is not null)
         {
-            // `chat` is the (health-checked) model: real when reachable, Null otherwise → graph auto-disables.
-            using var ragSvc = RagService.Create(rag, chat, baseAi.MaxTokens, ragStore, log);
+            using var ragSvc = RagService.Create(rag, chat, baseAi.MaxTokens, ragStore, log, progress: embedProgress);
             if (!ragSvc.EmbeddingsAvailable)
                 note = Append(note, $"Embeddings ({rag.Embeddings.Model}) không khả dụng — chạy Ollama để lập chỉ mục RAG.");
 
-            int c = 0, e = 0, rl = 0;
+            int c = 0;
             foreach (var d in dtos.Where(d => d.Success && d.Markdown is not null && d.Metadata is not null))
             {
                 try
                 {
                     var res = await ragSvc.IndexAsync(d.Markdown!, d.Metadata!, ct);
-                    c += res.Chunks; e += res.Entities; rl += res.Relations;
+                    c += res.Chunks;
                 }
                 catch (OperationCanceledException) { break; }
                 catch (Exception ex) { log.LogWarning("Index lỗi {File}: {Msg}", Path.GetFileName(d.Source), ex.Message); }
             }
-            indexedChunks = c; indexedEntities = e; indexedRelations = rl;
+            indexedChunks = c;
         }
 
-        return new ConvertResponse(Path.GetFullPath(outputDir), note, dtos, indexedChunks, indexedEntities, indexedRelations);
+        return new ConvertResponse(Path.GetFullPath(outputDir), note, dtos, indexedChunks);
     }
 
     private static string? Append(string? note, string extra) =>

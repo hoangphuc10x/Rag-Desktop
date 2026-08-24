@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>BIND — Ingestion</title>
+    <script>
+      // Applied before paint so the app never flashes the wrong theme. No preference saved ⇒ the
+      // CSS media query below decides from the OS setting instead — this only forces an explicit pick.
+      try {
+        var t = localStorage.getItem('bind-theme');
+        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

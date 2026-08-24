@@ -14,11 +14,14 @@ Mọi tính năng mới nên đo bằng câu hỏi: *"Điều này có giúp m�
 
 ## Đang có (thay đổi gần đây / chưa commit)
 
+- **Bỏ knowledge graph (Graph-RAG → RAG thuần vector).** Trước đây mỗi chunk được LLM trích entities/relations (`GraphExtractor`) rồi dựng graph trong `rag.db` để mở rộng 1–2 hop lúc truy vấn. Đã gỡ bỏ: đối tượng dùng là hàng nghìn tài liệu học thuật phần lớn không liên quan nhau, có thể bị xoá bất kỳ lúc nào, nên chi phí (một lượt gọi LLM tuần tự mỗi chunk lúc ingest — bước chậm nhất, kèm rác bookkeeping khi xoá tài liệu do entity/relation bị nhiều doc chia sẻ) không đáng so với lợi ích (graph chỉ hữu ích khi nhiều tài liệu thật sự chia sẻ entity). Vector search theo chunk (embed câu hỏi → cosine top-k → LLM trả lời kèm trích dẫn) đã đủ cho mục tiêu hỏi–đáp nhanh trên tài liệu — xem [project-overview.md](project-overview.md) và [architecture.md](architecture.md). `RagIndexer`/`RagRetriever` thay thế `GraphRagIndexer`/`GraphRagRetriever`; `RagOptions.Retrieval` thay `RagOptions.Graph`.
 - Tính năng **summarize**: `SummaryService`, `MarkdownOutline`, `DocsLibrary`.
 - Tính năng **find web sources**: `WebSourceFinder`, `IGroundedChatModel`.
+- **Cài đặt AI provider trong UI** (Local·Ollama ⇄ Cloud·Gemini free key) + hướng dẫn lấy Gemini API key: `UserSettings`/`SettingsStore`, `/api/setup`, `SettingsPanel`/`GuideDrawer` — chi tiết ở [ui-ux.md](ui-ux.md#cài-đặt-ai-provider-đã-có).
 
 ## Hướng tới (chưa làm)
 
+- **Hoàn thiện redesign UI kiểu NotebookLM**: layout 3 vùng (Nguồn/Chat/Studio) + xuất nội dung AI + xem lại tài liệu đã có — **đã xong**. Còn thiếu: xoá tài liệu kèm cascade embedding, xem file gốc (PDF/Word) cạnh Markdown — xem backlog chi tiết ở [ui-ux.md](ui-ux.md).
 - **Reranker** cho retrieval.
 - **Florence-2 image captioning** — `IImageCaptioner` đã có interface, chưa có impl mạnh.
 - **OCR full-page** qua poppler (hiện chỉ OCR ảnh nhúng trong PDF).

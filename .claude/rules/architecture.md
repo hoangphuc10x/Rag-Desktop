@@ -18,11 +18,11 @@ src/Bind.Ingestion/            # Thư viện ingestion lõi (cross-platform, KH�
   Pipeline/IngestionPipeline.cs# orchestrator: file → .md (+ .chunks.json)
   Models/                      # IngestionOptions, DocumentModels
 
-src/Bind.Rag/                  # "Bộ não" Graph-RAG (tham chiếu Bind.Ingestion)
+src/Bind.Rag/                  # "Bộ não" RAG (tham chiếu Bind.Ingestion)
   Embeddings/                  # IEmbeddingModel + OpenAiCompatibleEmbeddingModel
-  Store/RagStore.cs            # SQLite + sqlite-vec (fallback cosine)
-  Indexing/                    # GraphExtractor (LLM triple) + GraphRagIndexer
-  Query/                       # GraphRagRetriever · AnswerService · SummaryService · WebSourceFinder
+  Store/RagStore.cs            # SQLite + sqlite-vec (fallback cosine) — documents + chunks
+  Indexing/RagIndexer.cs       # chunk → embed → lưu vector
+  Query/                       # RagRetriever (vector search) · AnswerService · SummaryService · WebSourceFinder
   RagService.cs                # facade: Index + Ask + Stats + Reset
 
 src/Bind.Ingestion.Cli/        # CLI: bind-ingest (+ ask)
@@ -50,15 +50,14 @@ docs/                          # nơi desktop app ghi .md đã convert
 chọn extractor → extract → heuristic metadata → tách & ghi ảnh (_assets, rewrite ref)
 → render Markdown → (nếu bật AI) AI metadata → ghi <slug>.md (frontmatter + body)
 → (nếu --chunks) ghi .chunks.json
-→ (nếu index) chunk → GraphExtractor (entities/relations) → embed → RagStore (SQLite)
+→ (nếu index) chunk → embed → RagStore (SQLite)
 ```
 
 ## Luồng Ask
 
 [RagService](../../src/Bind.Rag/RagService.cs) → AnswerService:
 ```
-embed câu hỏi → vector search chunks + entities → mở rộng 1–2 hop trên graph
-→ gom context → LLM trả lời KÈM trích dẫn [n]
+embed câu hỏi → vector search top-k chunk → gom context → LLM trả lời KÈM trích dẫn [n]
 ```
 
 Khi mở rộng: ưu tiên đọc interface trong [Interfaces.cs](../../src/Bind.Ingestion/Abstractions/Interfaces.cs) để biết ranh giới abstraction.

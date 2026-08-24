@@ -2,8 +2,11 @@ using System.Text.RegularExpressions;
 
 namespace Bind.Ingestion.Desktop;
 
-/// <summary>One ingested Markdown document available for summarization.</summary>
-public sealed record DocInfo(string Path, string Title);
+/// <summary>One ingested Markdown document available for summarization / display in the Sources panel.
+/// <paramref name="SourceExt"/> (e.g. ".pdf") drives the file-type icon — unlike <c>document_type</c>,
+/// which an AI metadata pass can freely rewrite to any string ("manual", "report"…), the original file
+/// extension is a fixed, reliable signal.</summary>
+public sealed record DocInfo(string Path, string Title, string? SourceExt, long? SizeBytes, int? PageCount);
 
 /// <summary>
 /// Locates and enumerates the Markdown files the ingestion pipeline writes to the project's
@@ -13,6 +16,9 @@ public sealed record DocInfo(string Path, string Title);
 public static class DocsLibrary
 {
     private static readonly Regex TitleLine = new(@"^title:\s*(.+?)\s*$", RegexOptions.Compiled | RegexOptions.Multiline);
+    private static readonly Regex SourceFileLine = new(@"^source_file:\s*(.+?)\s*$", RegexOptions.Compiled | RegexOptions.Multiline);
+    private static readonly Regex SourceBytesLine = new(@"^source_bytes:\s*(\d+)\s*$", RegexOptions.Compiled | RegexOptions.Multiline);
+    private static readonly Regex PageCountLine = new(@"^page_count:\s*(\d+)\s*$", RegexOptions.Compiled | RegexOptions.Multiline);
 
     /// <summary>
     /// Resolve the project's <c>docs/</c> folder by walking up from the app base directory to the
@@ -29,14 +35,14 @@ public static class DocsLibrary
         return Path.Combine(fallbackBase, "docs");
     }
 
-    /// <summary>List the *.md documents in <paramref name="docsDir"/>, newest first, with a display title.</summary>
+    /// <summary>List the *.md documents in <paramref name="docsDir"/>, newest first, with display metadata.</summary>
     public static IReadOnlyList<DocInfo> List(string docsDir)
     {
         if (!Directory.Exists(docsDir)) return [];
         return Directory.EnumerateFiles(docsDir, "*.md", SearchOption.TopDirectoryOnly)
             .Select(p => new FileInfo(p))
             .OrderByDescending(f => f.LastWriteTimeUtc)
-            .Select(f => new DocInfo(f.FullName, ReadTitle(f.FullName)))
+            .Select(f => ReadInfo(f.FullName))
             .ToList();
     }
 
@@ -54,8 +60,12 @@ public static class DocsLibrary
         return full;
     }
 
-    private static string ReadTitle(string path)
+    private static DocInfo ReadInfo(string path)
     {
+        string title = Path.GetFileNameWithoutExtension(path);
+        string? sourceExt = null;
+        long? sizeBytes = null;
+        int? pageCount = null;
         try
         {
             // Only the frontmatter block is needed; read a small prefix.
@@ -67,12 +77,25 @@ public static class DocsLibrary
             {
                 int end = head.IndexOf("\n---", 3, StringComparison.Ordinal);
                 var fm = end > 0 ? head[..end] : head;
-                var m = TitleLine.Match(fm);
-                if (m.Success)
-                    return m.Groups[1].Value.Trim().Trim('"', '\'');
+
+                var titleMatch = TitleLine.Match(fm);
+                if (titleMatch.Success) title = titleMatch.Groups[1].Value.Trim().Trim('"', '\'');
+
+                var fileMatch = SourceFileLine.Match(fm);
+                if (fileMatch.Success)
+                {
+                    var ext = Path.GetExtension(fileMatch.Groups[1].Value.Trim().Trim('"', '\''));
+                    sourceExt = string.IsNullOrEmpty(ext) ? null : ext.ToLowerInvariant();
+                }
+
+                var bytesMatch = SourceBytesLine.Match(fm);
+                if (bytesMatch.Success && long.TryParse(bytesMatch.Groups[1].Value, out var b)) sizeBytes = b;
+
+                var pagesMatch = PageCountLine.Match(fm);
+                if (pagesMatch.Success && int.TryParse(pagesMatch.Groups[1].Value, out var p)) pageCount = p;
             }
         }
-        catch { /* fall through to filename */ }
-        return Path.GetFileNameWithoutExtension(path);
+        catch { /* fall through to filename-only info */ }
+        return new DocInfo(path, title, sourceExt, sizeBytes, pageCount);
     }
 }

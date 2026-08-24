@@ -1,8 +1,8 @@
 export interface Status {
   pandoc: boolean
   tesseract: boolean
-  marker: boolean
-  markerEnabled: boolean
+  docling: boolean
+  doclingEnabled: boolean
   provider: string
   model: string
   baseUrl: string
@@ -10,7 +10,7 @@ export interface Status {
   ocrLanguages: string
   embeddingsModel: string
   embeddingsAvailable: boolean
-  ragGraph: boolean
+  mode: 'local' | 'cloud'
 }
 
 export interface Metadata {
@@ -46,8 +46,6 @@ export interface ConvertResponse {
   note?: string
   results: FileResult[]
   indexedChunks?: number
-  indexedEntities?: number
-  indexedRelations?: number
 }
 
 export interface ConvertOptions {
@@ -71,8 +69,6 @@ export interface Citation {
 export interface RagAnswer {
   answer: string
   citations: Citation[]
-  entities: string[]
-  relations: string[]
   grounded: boolean
   note?: string
 }
@@ -80,8 +76,6 @@ export interface RagAnswer {
 export interface RagStats {
   documents: number
   chunks: number
-  entities: number
-  relations: number
   databasePath: string
   vectorAcceleration: boolean
 }
@@ -89,6 +83,9 @@ export interface RagStats {
 export interface DocInfo {
   path: string
   title: string
+  sourceExt?: string
+  sizeBytes?: number
+  pageCount?: number
 }
 
 export interface HeadingNode {
@@ -119,6 +116,25 @@ export interface WebSourceResult {
   note?: string
 }
 
+export interface SetupInfo {
+  mode: 'local' | 'cloud'
+  chatModel: string
+  hasApiKey: boolean
+  hasGroundingKey: boolean
+}
+
+export interface SetupResult {
+  ok: boolean
+  restartRequired: boolean
+  storeReset: boolean
+}
+
+export interface TestGeminiResult {
+  ok: boolean
+  model?: string
+  error?: string
+}
+
 async function asError(r: Response): Promise<never> {
   let msg = `HTTP ${r.status}`
   try { msg = (await r.json()).error ?? msg } catch { /* ignore */ }
@@ -145,7 +161,12 @@ export async function convertPath(
   return r.json()
 }
 
-export async function uploadFiles(files: FileList, opts: ConvertOptions, outputDir: string): Promise<ConvertResponse> {
+// XHR (not fetch) so onUploadPct can report real byte-level transfer progress — fetch has no
+// portable upload-progress hook. Used while the file itself is going over the wire, before the
+// server even starts extracting/embedding it (see /api/progress for that later phase).
+export function uploadFiles(
+  files: FileList, opts: ConvertOptions, outputDir: string, onUploadPct?: (pct: number) => void,
+): Promise<ConvertResponse> {
   const fd = new FormData()
   // Preserve the folder structure when a directory is picked (webkitRelativePath).
   Array.from(files).forEach((f) => {
@@ -158,9 +179,26 @@ export async function uploadFiles(files: FileList, opts: ConvertOptions, outputD
   fd.append('ai', String(opts.ai))
   fd.append('ocr', String(opts.ocr))
   fd.append('chunks', String(opts.chunks))
-  const r = await fetch('/api/upload', { method: 'POST', body: fd })
-  if (!r.ok) return asError(r)
-  return r.json()
+
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', '/api/upload')
+    xhr.upload.onprogress = (e) => {
+      if (onUploadPct && e.lengthComputable) onUploadPct(Math.round((e.loaded / e.total) * 100))
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try { resolve(JSON.parse(xhr.responseText)) }
+        catch { reject(new Error('Phản hồi không hợp lệ từ server.')) }
+        return
+      }
+      let msg = `HTTP ${xhr.status}`
+      try { msg = JSON.parse(xhr.responseText).error ?? msg } catch { /* ignore */ }
+      reject(new Error(msg))
+    }
+    xhr.onerror = () => reject(new Error('Lỗi kết nối tới server.'))
+    xhr.send(fd)
+  })
 }
 
 export async function reveal(path: string): Promise<void> {
@@ -205,6 +243,12 @@ export async function docOutline(path: string): Promise<HeadingNode[]> {
   return r.json()
 }
 
+export async function docContent(path: string): Promise<{ path: string; markdown: string }> {
+  const r = await fetch('/api/docs/content?path=' + encodeURIComponent(path))
+  if (!r.ok) return asError(r)
+  return r.json()
+}
+
 export async function summarize(path: string, headingId?: number): Promise<SummaryResult> {
   const r = await fetch('/api/summarize', {
     method: 'POST',
@@ -215,11 +259,66 @@ export async function summarize(path: string, headingId?: number): Promise<Summa
   return r.json()
 }
 
+export async function summarizeText(text: string): Promise<SummaryResult> {
+  const r = await fetch('/api/summarize-text', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  })
+  if (!r.ok) return asError(r)
+  return r.json()
+}
+
 export async function findSources(text: string): Promise<WebSourceResult> {
   const r = await fetch('/api/find-sources', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text }),
+  })
+  if (!r.ok) return asError(r)
+  return r.json()
+}
+
+export interface Progress {
+  active: boolean
+  stage: 'embedding' | ''
+  done: number
+  total: number
+  pct: number
+}
+
+export async function getProgress(): Promise<Progress> {
+  const r = await fetch('/api/progress')
+  if (!r.ok) return asError(r)
+  return r.json()
+}
+
+export async function getSetup(): Promise<SetupInfo> {
+  const r = await fetch('/api/setup')
+  if (!r.ok) return asError(r)
+  return r.json()
+}
+
+export async function saveSetup(
+  mode: 'local' | 'cloud', apiKey?: string, chatModel?: string,
+  groundingApiKey?: string, clearGroundingKey?: boolean,
+): Promise<SetupResult> {
+  const r = await fetch('/api/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode, apiKey, chatModel, groundingApiKey, clearGroundingKey }),
+  })
+  if (!r.ok) return asError(r)
+  return r.json()
+}
+
+// Tests a Gemini key before saving it (or, with apiKey omitted, re-tests whichever key is already
+// saved for `which`). Never round-trips the key to anywhere but this one request.
+export async function testGeminiKey(apiKey: string | undefined, which: 'main' | 'grounding', model?: string): Promise<TestGeminiResult> {
+  const r = await fetch('/api/setup/test-gemini', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ apiKey, which, model }),
   })
   if (!r.ok) return asError(r)
   return r.json()
